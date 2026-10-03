@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- New setting `codeLensKinds`: which symbols get a code lens (the reference count). Any of `labels` (also data labels), `constants` (`EQU`, `DEFL`), `structs` (with their fields), `macros` and `defines`; all of them by default, as before, an empty list shows none. For example, without `defines` the `0 references` over a define that only the build script reads is gone. `enableCodeLenses` still switches all of them off.
+
 ## 0.1.11
 - Go to Definition (F12 or Ctrl+click) follows the current program and its `INCLUDE` files. A label in `intro.asm` can now have the same name as one in `intro_198.asm` without opening a list of definitions from both versions. From a shared include, F12 shows the distinct targets reachable in the programs that include it.
 - Reference counts, Find All References, Find Labels with no Reference and hover use the same assembly context.
