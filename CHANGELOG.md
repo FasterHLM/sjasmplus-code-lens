@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- `IF`, `IFN` and `ELSEIF` are evaluated like sjasmplus does when everything they need is known at that line (numbers, strings, `DEFINE`s, defines of the settings, constants defined by `EQU`/`DEFL` before): the blocks that are not assembled are dimmed and their undefined labels are not reported, and an `ELSE`/`ELSEIF` after a branch that was taken is not assembled. Checked against sjasmplus 1.24.0: 350 conditions in `tests/data/conditions.json` and about 30000 generated expressions, and the listings of real projects show no dimmed line that the assembler assembled. What cannot be known (labels, `$`, `__PASS__`, defines made in loops, macros, unknown branches or by Lua, `DEFINE+`, `IFUSED`) leaves the block as assembled, as before.
+- The setting `defines` takes values like the command line: `"NAME=TEXT"` gives the text, `"NAME"` the text 1. Before, `"NAME=TEXT"` was a define with that whole string as its name.
+
 ## 0.1.11
 - Go to Definition (F12 or Ctrl+click) follows the current program and its `INCLUDE` files. A label in `intro.asm` can now have the same name as one in `intro_198.asm` without opening a list of definitions from both versions. From a shared include, F12 shows the distinct targets reachable in the programs that include it.
 - Reference counts, Find All References, Find Labels with no Reference and hover use the same assembly context.
