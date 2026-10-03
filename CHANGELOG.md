@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- The names made by macro expansions (`gb_exit` for `decode gb` of the label `tag_exit` in the macro) are offered by completions and by workspace symbols (Ctrl+T), as labels of the program. The list of unreferenced labels and the other lists are as before. Checked against the symbol tables of sjasmplus 1.24.0 on real projects and with about 3000 random macros: the names are those sjasmplus makes.
+- An expansion does not make a name in a block of the macro that is not assembled (`IFDEF`/`IFNDEF`/`ELSE` decided by the defines). Before, `call gb_b` was accepted for a label `tag_b` in the `ELSE` branch that sjasmplus skips, and the name was known to go to definition and the reference counts.
+
 ## 0.1.11
 - Go to Definition (F12 or Ctrl+click) follows the current program and its `INCLUDE` files. A label in `intro.asm` can now have the same name as one in `intro_198.asm` without opening a list of definitions from both versions. From a shared include, F12 shows the distinct targets reachable in the programs that include it.
 - Reference counts, Find All References, Find Labels with no Reference and hover use the same assembly context.
