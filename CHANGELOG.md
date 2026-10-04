@@ -1,7 +1,7 @@
 # Changelog
 
 ## Unreleased
-- New setting `syntax`: the letters of the command line option `--syntax=` of your build (`"s"`, `"abfs"`, also written as `"--syntax=abfs"`). With the letter `s` macro arguments replace whole words only from the first line of the project, not only after an `OPT --syntax=...s` in the source. Before, a build with `--syntax=s` made the plugin invent labels such as `gb_exit` from `tag_exit` and hide the typos that look like them. As in sjasmplus (checked with 1.24.0 and 2400 random programs): `OPT --syntax=...` adds letters to the command line, `OPT reset` goes back to the defaults, `OPT pop` to the state `OPT push` saved.
+- New setting `syntax`: the letters of the command line option `--syntax=` of your build (`"s"`, `"abfs"`, also written as `"--syntax=abfs"`). With the letter `s` macro arguments replace whole words only from the first line of the project, not only after an `OPT --syntax=...s` in the source. Before, a build with `--syntax=s` made the plugin invent labels such as `gb_exit` from `tag_exit` and hide the typos that look like them. As in sjasmplus (checked with 1.24.0 and 2400 random programs): `OPT --syntax=...` adds letters to the command line, `OPT reset` goes back to the defaults, `OPT pop` to the state `OPT push` saved. The letter `s` works with sjasmplus 1.18.3 or later; sjasmplus 1.18.2 ignores it, so the setting has no effect there.
 
 ## 0.1.11
 - Go to Definition (F12 or Ctrl+click) follows the current program and its `INCLUDE` files. A label in `intro.asm` can now have the same name as one in `intro_198.asm` without opening a list of definitions from both versions. From a shared include, F12 shows the distinct targets reachable in the programs that include it.
