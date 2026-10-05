@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- A define written in the file name of `EMPTYTRD`, `EMPTYTAP`, `OUTPUT`, `TAPOUT`, `HEXOUT`, `LABELSLIST` or `CSPECTMAP` (`EMPTYTRD OutputName .. ".trd"`) was not a use of it: the operands of these directives were not read at all. The name had no define color in that line, no hover and no go to definition, the reference count above the `DEFINE` was one short, and Rename left the line with the old name. sjasmplus replaces defines there like in any other line, also in the operands after the file name, and so do the references now. A word that is not a define (`OUTPUT "f.bin", t`) is still not reported.
+
 ## 0.1.11
 - Go to Definition (F12 or Ctrl+click) follows the current program and its `INCLUDE` files. A label in `intro.asm` can now have the same name as one in `intro_198.asm` without opening a list of definitions from both versions. From a shared include, F12 shows the distinct targets reachable in the programs that include it.
 - Reference counts, Find All References, Find Labels with no Reference and hover use the same assembly context.
