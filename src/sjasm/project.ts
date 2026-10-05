@@ -351,6 +351,8 @@ export class Project {
 	protected refsByKey = new Map<string, SymbolRef[]>();
 	protected occurrences = new Map<string, Map<string, Occurrence>>();
 	protected defsByFile = new Map<string, SymbolDef[]>();
+	/** The values of the constants by the place of the definition (null: not known, or not the same in every walk). */
+	protected constantValues = new Map<string, number | null>();
 	protected includes = new Map<string, IncludeLink[]>();
 	protected scopes = new Map<string, ScopePoint[]>();
 	/**
@@ -545,6 +547,16 @@ export class Project {
 
 
 	/**
+	 * The value of a constant (EQU, DEFL) at its definition, if it is known: the line runs once and
+	 * its expression is made of known values (see isCertain). Undefined if not, also for a string.
+	 */
+	public getConstantValue(def: SymbolDef): number | undefined {
+		this.update();
+		return this.constantValues.get(this.constantKey(def)) ?? undefined;
+	}
+
+
+	/**
 	 * Unresolved references worth reporting: not in blocks that are not
 	 * assembled, not in macros or defines, and in files that belong to a
 	 * program (files no program includes are fragments, e.g. old code).
@@ -612,6 +624,7 @@ export class Project {
 		this.refsByKey.clear();
 		this.occurrences.clear();
 		this.defsByFile.clear();
+		this.constantValues.clear();
 		this.includes.clear();
 		this.scopes.clear();
 		this.inactiveLines.clear();
@@ -1117,7 +1130,10 @@ export class Project {
 
 		// A constant: its value is known to the conditions that come later (if it is certain that and how the line runs)
 		if ((kind === 'equ' || kind === 'defl') && first && !entry.listing && !this.isInactive(state)) {
-			state.constants.set(def.key, this.isCertain(state) ? (evaluateExpression(first.operands, this.evalEnv(state)) ?? null) : null);
+			const value = this.isCertain(state) ? (evaluateExpression(first.operands, this.evalEnv(state)) ?? null) : null;
+			state.constants.set(def.key, value);
+			// A string is a number made of its characters for sjasmplus: shown as a value it would only confuse
+			this.noteConstantValue(def, first.operands.some(t => t.kind === TokenKind.String) ? null : value);
 			if (kind === 'defl')
 				state.variables.add(def.key);
 		}
@@ -1611,6 +1627,19 @@ export class Project {
 		const occurrence = {file, line, start, end, written, key, isDef, roots: [root]};
 		byPosition.set(id, occurrence);
 		return true;
+	}
+
+
+	protected constantKey(def: SymbolDef): string {
+		return fileKey(def.file) + ':' + def.line + ':' + def.start;
+	}
+
+
+	/** Keeps the value of a definition; a definition that was walked with another value (another root, a loop) has none. */
+	protected noteConstantValue(def: SymbolDef, value: number | null) {
+		const key = this.constantKey(def);
+		const old = this.constantValues.get(key);
+		this.constantValues.set(key, old === undefined || old === value ? value : null);
 	}
 
 
