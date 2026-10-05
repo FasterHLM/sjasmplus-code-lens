@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Quick fixes for "Label not found": up to three labels that the name may have meant, as they are written at that place. A label of another module is written with the module (`clear` for `util.clear`), a local label with its label (`.loop` for `start.loop`), a name with another case is corrected, and a name with a typo (a changed, missing, added or swapped letter) is taken for the label that is alike. Inside a module the name of the module is left out, and a global label that a name of the module hides is written with `@`. Checked against sjasmplus 1.24.0: about 600 random programs with modules and local labels and one broken reference each (every suggestion assembles without an error, and the label that was meant is among them when the name has up to three candidates), and about 1500 references spoiled in real projects (every one was reported, and for all but one, a name made by a macro, a suggestion pointed at the same label again).
+
 ## 0.1.11
 - Go to Definition (F12 or Ctrl+click) follows the current program and its `INCLUDE` files. A label in `intro.asm` can now have the same name as one in `intro_198.asm` without opening a list of definitions from both versions. From a shared include, F12 shows the distinct targets reachable in the programs that include it.
 - Reference counts, Find All References, Find Labels with no Reference and hover use the same assembly context.
