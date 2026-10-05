@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Hover: the comments shown above a definition are the lines that hold nothing but a comment, up to the first line with code. Before, a comment behind code was taken for the comment of the definition below it: in a table of `EQU`s with a comment on every line, the hover of each constant showed the comments of all the lines above it. A comment behind code belongs to that line, which the hover shows as code. In a listing file the address and byte columns in front of the source text are skipped. An indented `;` line that continues the comment of the line above is still a comment line of its own.
+
 ## 0.1.11
 - Go to Definition (F12 or Ctrl+click) follows the current program and its `INCLUDE` files. A label in `intro.asm` can now have the same name as one in `intro_198.asm` without opening a list of definitions from both versions. From a shared include, F12 shows the distinct targets reachable in the programs that include it.
 - Reference counts, Find All References, Find Labels with no Reference and hover use the same assembly context.
