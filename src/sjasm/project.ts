@@ -356,6 +356,8 @@ export class Project {
 	/** Roots that are programs (see PROGRAM_DIRECTIVES). */
 	protected programRoots = new Set<number>();
 	protected unresolved: SymbolRef[] = [];
+	/** The unresolved references per file and position: one for all the walks of a place. */
+	protected unresolvedAt = new Map<string, Map<number, SymbolRef>>();
 
 	// Walk state shared by all roots
 	protected pending: PendingRef[] = [];
@@ -542,8 +544,14 @@ export class Project {
 	 */
 	public getReportableUnresolved(): SymbolRef[] {
 		this.update();
+		return this.getUnresolved().filter(r => this.isReportable(r));
+	}
+
+
+	/** An unresolved reference worth reporting (see getReportableUnresolved). */
+	protected isReportable(ref: SymbolRef): boolean {
 		const programs = this.programRoots;
-		return this.getUnresolved().filter(r => !r.soft && !r.inactive && (programs.size === 0 || programs.has(r.root)));
+		return !ref.soft && !ref.inactive && (programs.size === 0 || programs.has(ref.root));
 	}
 
 
@@ -615,6 +623,7 @@ export class Project {
 		this.tempSeq = 0;
 		this.seen.clear();
 		this.scopedFiles.clear();
+		this.unresolvedAt.clear();
 
 		this.collectDefinedNames();
 
@@ -1461,16 +1470,33 @@ export class Project {
 
 
 	protected storeRef(ref: SymbolRef) {
-		if (!this.recordOccurrence(ref, false))
+		const isNew = this.recordOccurrence(ref, false);
+		if (!ref.key) {
+			// The same place in another walk (a file included twice or by two programs):
+			// an unresolved reference is worth reporting if one of the walks reports it
+			const fk = fileKey(ref.file);
+			let byPos = this.unresolvedAt.get(fk);
+			if (!byPos)
+				this.unresolvedAt.set(fk, byPos = new Map());
+			const pos = ref.line * 65536 + ref.start;
+			const stored = byPos.get(pos);
+			if (!stored) {
+				byPos.set(pos, ref);
+				this.unresolved.push(ref);
+			}
+			else if (!this.isReportable(stored) && this.isReportable(ref)) {
+				stored.inactive = ref.inactive;
+				stored.soft = ref.soft;
+				stored.root = ref.root;
+			}
 			return;
-		if (ref.key) {
-			let list = this.refsByKey.get(ref.key);
-			if (!list)
-				this.refsByKey.set(ref.key, list = []);
-			list.push(ref);
 		}
-		else
-			this.unresolved.push(ref);
+		if (!isNew)
+			return;
+		let list = this.refsByKey.get(ref.key);
+		if (!list)
+			this.refsByKey.set(ref.key, list = []);
+		list.push(ref);
 	}
 
 	/** Keep one editor occurrence, remembering every root in which it was seen. */

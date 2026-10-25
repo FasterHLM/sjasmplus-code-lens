@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- "Label not found" in a file that is walked more than once (a program includes it twice, or two programs include it) was lost when the first walk saw the line in a block that is not assembled, e.g. `IFDEF` of a name that is not defined there: only the first walk of each place was kept. With two programs the warning depended on the order the files were read and could be there in one VS Code session and missing in the next. A reference is now reported when one of the walks assembles the line and does not find the label.
+
 ## 0.1.11
 - Go to Definition (F12 or Ctrl+click) follows the current program and its `INCLUDE` files. A label in `intro.asm` can now have the same name as one in `intro_198.asm` without opening a list of definitions from both versions. From a shared include, F12 shows the distinct targets reachable in the programs that include it.
 - Reference counts, Find All References, Find Labels with no Reference and hover use the same assembly context.
