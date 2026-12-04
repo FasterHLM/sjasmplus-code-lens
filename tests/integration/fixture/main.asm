@@ -23,3 +23,5 @@ pos	POINT
 	ifdef NOT_SET
 	call also_missing
 	endif
+
+const:	ret	; Unrelated to the two programs that include intro_shared.inc

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import {Config} from './config';
 import {ProjectManager} from './projectmanager';
+import {SymbolDef} from './sjasm/project';
 import {toLocation} from './symbols';
 
 
@@ -10,7 +11,7 @@ import {toLocation} from './symbols';
  * Extends CodeLens by the TextDocument and the symbol key.
  */
 class AsmCodeLens extends vscode.CodeLens {
-    constructor(public document: vscode.TextDocument, range: vscode.Range, public key: string) {
+    constructor(public document: vscode.TextDocument, range: vscode.Range, public definition: SymbolDef) {
         super(range);
     }
 }
@@ -52,7 +53,7 @@ export class CodeLensProvider implements vscode.CodeLensProvider {
             if (!LENS_KINDS.has(def.kind))
                 continue;
             const range = new vscode.Range(def.line, def.start, def.line, def.end);
-            codeLenses.push(new AsmCodeLens(document, range, def.key));
+            codeLenses.push(new AsmCodeLens(document, range, def));
         }
         return codeLenses;
     }
@@ -66,7 +67,7 @@ export class CodeLensProvider implements vscode.CodeLensProvider {
      */
     public async resolveCodeLens(codeLens: AsmCodeLens, _token: vscode.CancellationToken): Promise<vscode.CodeLens> {
         const project = await this.projects.getProject(codeLens.document);
-        const locations = project?.getReferences(codeLens.key).map(toLocation) ?? [];
+        const locations = project?.getReferencesToDefinition(codeLens.definition).map(toLocation) ?? [];
         const count = locations.length;
         codeLens.command = {
             title: count + (count === 1 ? ' reference' : ' references'),

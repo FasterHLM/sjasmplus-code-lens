@@ -142,6 +142,7 @@ The extension builds a symbol index the way sjasmplus assembles: it starts at th
 - `MODULE` prefixes, also when the module is opened in the including file; `@global` labels; `!labels` that don't start a new local scope
 - local labels `.loop` belong to the preceding label; `Main.loop` refers to them from elsewhere
 - lookup like sjasmplus: first in the current module, then global
+- F12, hover and reference counts follow each program and its `INCLUDE` files. Independent versions such as `intro.asm` and `intro_198.asm` can use the same label names. If a shared file refers to a different definition in each program, F12 shows both targets.
 - `STRUCT` fields and the fields of struct instances (`pos POINT` defines `pos.x`, references to `pos.x` count for `POINT.x`)
 - macros are expanded where they are used: labels inside a macro get the module and local scope of the call site
 - temporary labels (`1`, `1_B`, `1_F`, and `1B`/`1F` in branches)

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import {Config} from './config';
 import {ProjectManager} from './projectmanager';
-import {guessDefinitions, keysAt, toLocation} from './symbols';
+import {guessDefinitions, symbolKeys, toLocation} from './symbols';
 
 
 
@@ -37,18 +37,20 @@ export class DefinitionProvider implements vscode.DefinitionProvider {
         }
 
         const locations: vscode.Location[] = [];
-        for (const {occurrence, keys} of keysAt(project, document.fileName, position)) {
-            if (keys.length === 0) {
-                // Unresolved: best guess by name
-                locations.push(...guessDefinitions(project, occurrence.written).map(toLocation));
+        for (const occurrence of project.occurrencesAt(document.fileName, position.line, position.character)) {
+            if (!occurrence.key) {
+                locations.push(...guessDefinitions(project, occurrence.written, occurrence.roots).map(toLocation));
                 continue;
             }
-            for (const key of keys) {
-                for (const def of project.getDefinitions(key)) {
-                    locations.push(toLocation(def));
-                    // Struct instance field: also the field in the struct
-                    if (def.derivedFrom)
-                        locations.push(...project.getDefinitions(def.derivedFrom).map(toLocation));
+            // A shared INCLUDE may resolve this token differently in each assembly.
+            for (const root of occurrence.roots) {
+                const roots = [root];
+                for (const key of symbolKeys(project, occurrence, position.character, roots)) {
+                    for (const def of project.getDefinitions(key, roots)) {
+                        locations.push(toLocation(def));
+                        if (def.derivedFrom)
+                            locations.push(...project.getDefinitions(def.derivedFrom, roots).map(toLocation));
+                    }
                 }
             }
         }

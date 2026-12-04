@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11
+- Go to Definition (F12 or Ctrl+click) follows the current program and its `INCLUDE` files. A label in `intro.asm` can now have the same name as one in `intro_198.asm` without opening a list of definitions from both versions. From a shared include, F12 shows the distinct targets reachable in the programs that include it.
+- Reference counts, Find All References, Find Labels with no Reference and hover use the same assembly context.
+
 ## 0.1.10
 - Fixing file associations no longer leaves an entry like `"*.{s,-----…}": "asm-z80-sjasmplus"` behind when NASM Code Lens is not installed: what remains of its glob after `asm` and `inc` are taken out is removed too (it would only open `.s` files as plain text). The same if nothing but its filler of dashes remains. With NASM Code Lens installed the rest stays, it is its `.s` files. An entry that an earlier version left stays: remove it by hand if you don't use NASM Code Lens.
 

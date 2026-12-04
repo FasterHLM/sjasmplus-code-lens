@@ -814,6 +814,19 @@ suite('sjasm project', () => {
 		assert.deepEqual(left.map(r => [r.written, r.line]), [['Optional', 11]]);
 	});
 
+	test('each assembly indexes its own unused macro bodies and expansions', () => {
+		const macro = '    macro build\nentry: ret\n    endm';
+		const p = makeProject({
+			'intro.asm': macro,
+			'variant.asm': macro + '\n    build',
+			'other.asm': '    build\n    jr entry'
+		});
+		const defs = p.getDefinitions('L:entry');
+		assert.deepEqual(defs.map(d => path.basename(d.file)).sort(), ['intro.asm', 'variant.asm']);
+		const use = p.occurrencesAt(filePath('other.asm'), 1, 8)[0];
+		assert.deepEqual(p.getDefinitions('L:entry', use.roots), []);
+	});
+
 	test('fragments not included by a program are not reported', () => {
 		const p = makeProject({
 			'main.asm': '    DEVICE ZXSPECTRUM48\n    include "used.asm"\n    call missing_in_main',

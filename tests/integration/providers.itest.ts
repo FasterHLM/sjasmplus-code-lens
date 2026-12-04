@@ -65,6 +65,33 @@ suite('sjasmplus Code Lens in VS Code', () => {
 		assert.deepEqual(lines(fieldRefs), ['main.asm:14', 'main.asm:19']);
 	});
 
+	test('independent versions navigate to their own labels and count their own references', async () => {
+		for (const [file, refCount] of [['intro.asm', 2], ['intro_198.asm', 3]] as const) {
+			const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(fixture, file)));
+			const label = pos(doc, 'const neg');
+			const defs = (text: string, offset: number) => vscode.commands.executeCommand<vscode.Location[]>('vscode.executeDefinitionProvider', doc.uri, pos(doc, text, offset));
+			assert.deepEqual(lines(await defs('jr c,const', 6)), [`${file}:${label.line}`]);
+			const hover = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', doc.uri, pos(doc, 'jr c,const', 6));
+			assert.deepEqual(hover.flatMap(h => h.contents).length, 1);
+			assert.deepEqual(lines(await defs('jr shared_entry', 4)), ['intro_shared.inc:0']);
+			if (file === 'intro_198.asm')
+				assert.deepEqual(lines(await defs('call start', 6)), []);
+			const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', doc.uri, 100);
+			assert.equal(lenses.find(l => l.range.start.line === label.line)?.command?.title, `${refCount} references`);
+			const refs = await vscode.commands.executeCommand<vscode.Location[]>('vscode.executeReferenceProvider', doc.uri, label);
+			const expected = file === 'intro.asm' ? ['intro.asm:0', 'intro.asm:1'] : ['intro_198.asm:0', 'intro_198.asm:1', 'intro_198.asm:2'];
+			assert.deepEqual(lines(refs), [...expected, 'intro_shared.inc:1']);
+		}
+	});
+
+	test('navigation from a shared include keeps the targets of both assemblies', async () => {
+		const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(fixture, 'intro_shared.inc')));
+		const defs = await vscode.commands.executeCommand<vscode.Location[]>('vscode.executeDefinitionProvider', doc.uri, pos(doc, 'jr const', 4));
+		assert.deepEqual(lines(defs), ['intro.asm:1', 'intro_198.asm:0']);
+		const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', doc.uri, 100);
+		assert.equal(lenses[0].command?.title, '2 references');
+	});
+
 	test('code lenses', async () => {
 		const lenses: vscode.CodeLens[] = await vscode.commands.executeCommand('vscode.executeCodeLensProvider', utilUri, 100);
 		const titles = lenses.map(l => `${l.range.start.line}:${l.command?.title}`).sort();

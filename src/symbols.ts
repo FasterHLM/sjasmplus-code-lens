@@ -38,31 +38,31 @@ export function keyName(key: string): string {
  * "vdp.Cls") the key of that part (label, struct or module) is returned.
  */
 export function keysAt(project: Project, filePath: string, position: vscode.Position): {occurrence: Occurrence, keys: string[]}[] {
-	const result: {occurrence: Occurrence, keys: string[]}[] = [];
-	for (const occ of project.occurrencesAt(filePath, position.line, position.character)) {
-		if (!occ.key) {
-			result.push({occurrence: occ, keys: []});
-			continue;
-		}
-		const keys = [occ.key];
-		if (occ.key.startsWith('L:')) {
-			const segs = segments(occ.written);
-			const col = position.character - occ.start;
-			const index = segs.findIndex(s => col >= s.offset && col <= s.offset + s.text.length);
-			if (index >= 0 && index < segs.length - 1) {
-				const full = keyName(occ.key).split('.');
-				const targetIndex = full.length - segs.length + index;
-				if (targetIndex >= 0) {
-					const prefix = full.slice(0, targetIndex + 1).join('.');
-					const candidates = ['L:' + prefix, 'M:' + prefix].filter(k => project.getDefinitions(k).length > 0);
-					if (candidates.length > 0)
-						keys.splice(0, 1, ...candidates);
-				}
+	return project.occurrencesAt(filePath, position.line, position.character).map(occurrence => ({
+		occurrence, keys: symbolKeys(project, occurrence, position.character, occurrence.roots)
+	}));
+}
+
+
+export function symbolKeys(project: Project, occ: Occurrence, character: number, roots: readonly number[]): string[] {
+	if (!occ.key)
+		return [];
+	if (occ.key.startsWith('L:')) {
+		const segs = segments(occ.written);
+		const col = character - occ.start;
+		const index = segs.findIndex(s => col >= s.offset && col <= s.offset + s.text.length);
+		if (index >= 0 && index < segs.length - 1) {
+			const full = keyName(occ.key).split('.');
+			const targetIndex = full.length - segs.length + index;
+			if (targetIndex >= 0) {
+				const prefix = full.slice(0, targetIndex + 1).join('.');
+				const candidates = ['L:' + prefix, 'M:' + prefix].filter(k => project.getDefinitions(k, roots).length > 0);
+				if (candidates.length > 0)
+					return candidates;
 			}
 		}
-		result.push({occurrence: occ, keys});
 	}
-	return result;
+	return [occ.key];
 }
 
 
@@ -70,9 +70,9 @@ export function keysAt(project: Project, filePath: string, position: vscode.Posi
  * Best effort for unresolved references (e.g. inside macros or with
  * missing context): definitions whose full name ends with the written name.
  */
-export function guessDefinitions(project: Project, written: string): SymbolDef[] {
+export function guessDefinitions(project: Project, written: string, roots: readonly number[]): SymbolDef[] {
 	const name = written.replace(/^(@\.|[@!])/, '');
-	return project.getAllDefinitions().filter(d =>
+	return project.getAllDefinitions(roots).filter(d =>
 		(d.key.startsWith('L:') || d.key.startsWith('X:') || d.key.startsWith('D:'))
 		&& (d.name === name || d.name.endsWith(name.startsWith('.') ? name : '.' + name)));
 }

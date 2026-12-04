@@ -29,11 +29,11 @@ export class ReferenceProvider implements vscode.ReferenceProvider {
             return undefined;
 
         const locations: vscode.Location[] = [];
-        for (const {keys} of keysAt(project, document.fileName, position)) {
+        for (const {occurrence, keys} of keysAt(project, document.fileName, position)) {
             for (const key of keys) {
                 if (options.includeDeclaration)
-                    locations.push(...project.getDefinitions(key).filter(d => !d.synthetic).map(toLocation));
-                locations.push(...project.getReferences(key).map(toLocation));
+                    locations.push(...project.getDefinitions(key, occurrence.roots).filter(d => !d.synthetic).map(toLocation));
+                locations.push(...project.getReferences(key, occurrence.roots).map(toLocation));
             }
         }
         return locations;

@@ -69,6 +69,14 @@ export interface Occurrence {
 	/** The symbol key, undefined for unresolved references. */
 	key?: string;
 	isDef: boolean;
+	/** Assembly roots in which this position has this symbol key. */
+	roots: number[];
+}
+
+
+/** Identity within a file, shared by all assembly roots. */
+function occurrenceId(item: SymbolDef | SymbolRef, isDef: boolean): string {
+	return `${item.line}:${item.start}:${isDef ? 'def ' : ''}${item.key ?? ''}`;
 }
 
 
@@ -332,7 +340,7 @@ export class Project {
 	// Results of the analysis
 	protected defsByKey = new Map<string, SymbolDef[]>();
 	protected refsByKey = new Map<string, SymbolRef[]>();
-	protected occurrences = new Map<string, Occurrence[]>();
+	protected occurrences = new Map<string, Map<string, Occurrence>>();
 	protected defsByFile = new Map<string, SymbolDef[]>();
 	protected includes = new Map<string, IncludeLink[]>();
 	protected scopes = new Map<string, ScopePoint[]>();
@@ -442,15 +450,19 @@ export class Project {
 	/** All definitions and references at the position. */
 	public occurrencesAt(filePath: string, line: number, character: number): Occurrence[] {
 		this.update();
-		const list = this.occurrences.get(fileKey(filePath)) ?? [];
-		return list.filter(o => o.line === line && o.start <= character && character <= o.end);
+		const result: Occurrence[] = [];
+		for (const o of this.occurrences.get(fileKey(filePath))?.values() ?? []) {
+			if (o.line === line && o.start <= character && character <= o.end)
+				result.push(o);
+		}
+		return result;
 	}
 
 
 	/** All occurrences in a file. */
 	public occurrencesInFile(filePath: string): Occurrence[] {
 		this.update();
-		return this.occurrences.get(fileKey(filePath)) ?? [];
+		return Array.from(this.occurrences.get(fileKey(filePath))?.values() ?? []);
 	}
 
 
@@ -459,15 +471,16 @@ export class Project {
 		this.update();
 		const all: Occurrence[] = [];
 		for (const list of this.occurrences.values())
-			all.push(...list);
+			all.push(...list.values());
 		return all;
 	}
 
 
 	/** The definitions of a symbol (unique locations). */
-	public getDefinitions(key: string): SymbolDef[] {
+	public getDefinitions(key: string, roots?: readonly number[]): SymbolDef[] {
 		this.update();
-		return uniqueByLocation(this.defsByKey.get(key) ?? []);
+		const defs = this.defsByKey.get(key) ?? [];
+		return uniqueByLocation(roots ? defs.filter(d => roots.includes(d.root)) : defs);
 	}
 
 
@@ -475,12 +488,26 @@ export class Project {
 	 * The references of a symbol (unique locations).
 	 * For struct fields the references to the fields of all struct instances are included.
 	 */
-	public getReferences(key: string): SymbolRef[] {
+	public getReferences(key: string, roots?: readonly number[]): SymbolRef[] {
 		this.update();
-		const refs = [...(this.refsByKey.get(key) ?? [])];
-		for (const d of this.derived.get(key) ?? [])
-			refs.push(...(this.refsByKey.get(d) ?? []));
+		const refs = (this.refsByKey.get(key) ?? []).filter(r => !roots || roots.includes(r.root));
+		for (const derivedKey of this.derived.get(key) ?? []) {
+			const derivedRoots = new Set(this.defsByKey.get(derivedKey)!.filter(d =>
+				d.derivedFrom === key && (!roots || roots.includes(d.root))).map(d => d.root));
+			for (const ref of this.refsByKey.get(derivedKey) ?? []) {
+				if (derivedRoots.has(ref.root))
+					refs.push(ref);
+			}
+		}
 		return uniqueByLocation(refs);
+	}
+
+
+	/** A shared definition counts references from every assembly containing it. */
+	public getReferencesToDefinition(def: SymbolDef): SymbolRef[] {
+		this.update();
+		const occurrence = this.occurrences.get(fileKey(def.file))?.get(occurrenceId(def, true));
+		return occurrence ? this.getReferences(def.key, occurrence.roots) : [];
 	}
 
 
@@ -499,12 +526,12 @@ export class Project {
 
 
 	/** All definitions (unique, without synthetic ones). */
-	public getAllDefinitions(): SymbolDef[] {
+	public getAllDefinitions(roots?: readonly number[]): SymbolDef[] {
 		this.update();
 		const all: SymbolDef[] = [];
 		for (const defs of this.defsByFile.values())
 			all.push(...defs);
-		return uniqueByLocation(all);
+		return uniqueByLocation(roots ? all.filter(d => roots.includes(d.root)) : all);
 	}
 
 
@@ -586,12 +613,8 @@ export class Project {
 		this.tempDefs = [];
 		this.tempRefs = [];
 		this.tempSeq = 0;
-		this.structs.clear();
-		this.macros.clear();
-		this.invokedMacros.clear();
 		this.seen.clear();
 		this.scopedFiles.clear();
-		this.seenOccurrence.clear();
 
 		this.collectDefinedNames();
 
@@ -630,15 +653,6 @@ export class Project {
 		for (const [key] of members) {
 			if (!this.seen.has(key))
 				this.walkRoot(key, rootIndex++);
-		}
-
-		// Macros that were never invoked: index their body once in the definition context
-		for (const info of this.macros.values()) {
-			if (!this.invokedMacros.has(info.def.key)) {
-				const state = this.newState(info.def.root);
-				state.modules = info.def.module ? [info.def.module] : [];
-				this.replayMacro(info, state);
-			}
 		}
 
 		this.resolvePending();
@@ -703,9 +717,20 @@ export class Project {
 
 
 	protected walkRoot(key: string, root: number) {
+		this.structs.clear();
+		this.macros.clear();
+		this.invokedMacros.clear();
 		this.rootKeys[root] = new Set();
-		const state = this.newState(root);
-		this.walkFile(key, state);
+		this.walkFile(key, this.newState(root));
+
+		// Index unused macro bodies while this assembly's macros and structs are in scope.
+		for (const info of this.macros.values()) {
+			if (!this.invokedMacros.has(info.def.key)) {
+				const state = this.newState(root);
+				state.modules = info.def.module ? [info.def.module] : [];
+				this.replayMacro(info, state);
+			}
+		}
 	}
 
 
@@ -1436,7 +1461,7 @@ export class Project {
 
 
 	protected storeRef(ref: SymbolRef) {
-		if (!this.markSeen(fileKey(ref.file), ref.line, ref.start, ref.key ?? ''))
+		if (!this.recordOccurrence(ref, false))
 			return;
 		if (ref.key) {
 			let list = this.refsByKey.get(ref.key);
@@ -1446,24 +1471,25 @@ export class Project {
 		}
 		else
 			this.unresolved.push(ref);
-		this.addOccurrence({file: ref.file, line: ref.line, start: ref.start, end: ref.end, written: ref.written, key: ref.key, isDef: false});
 	}
 
-	/** Occurrences already stored, per file and position (a file included twice or a replayed macro is walked again). */
-	protected seenOccurrence = new Map<string, Map<number, Set<string>>>();
-
-	/** Returns true (and remembers it) if the occurrence is new. */
-	protected markSeen(fk: string, line: number, start: number, tag: string): boolean {
-		let byPos = this.seenOccurrence.get(fk);
-		if (!byPos)
-			this.seenOccurrence.set(fk, byPos = new Map());
-		const pos = line * 65536 + start;
-		let tags = byPos.get(pos);
-		if (!tags)
-			byPos.set(pos, tags = new Set());
-		if (tags.has(tag))
-			return false;
-		tags.add(tag);
+	/** Keep one editor occurrence, remembering every root in which it was seen. */
+	protected recordOccurrence(item: SymbolDef | SymbolRef, isDef: boolean): boolean {
+		const {file, line, start, end, written, key, root} = item;
+		const fk = fileKey(file);
+		const id = occurrenceId(item, isDef);
+		let byPosition = this.occurrences.get(fk);
+		if (!byPosition)
+			this.occurrences.set(fk, byPosition = new Map());
+		const existing = byPosition.get(id);
+		if (existing) {
+			if (existing.roots.includes(root))
+				return false;
+			existing.roots.push(root);
+			return true;
+		}
+		const occurrence = {file, line, start, end, written, key, isDef, roots: [root]};
+		byPosition.set(id, occurrence);
 		return true;
 	}
 
@@ -1491,19 +1517,9 @@ export class Project {
 			if (!fileDefs)
 				this.defsByFile.set(fk, fileDefs = []);
 			fileDefs.push(def);
-			if (this.markSeen(fk, def.line, def.start, 'def ' + def.key))
-				this.addOccurrence({file: def.file, line: def.line, start: def.start, end: def.end, written: def.written, key: def.key, isDef: true});
+			this.recordOccurrence(def, true);
 		}
 		return def;
-	}
-
-
-	protected addOccurrence(o: Occurrence) {
-		const fk = fileKey(o.file);
-		let list = this.occurrences.get(fk);
-		if (!list)
-			this.occurrences.set(fk, list = []);
-		list.push(o);
 	}
 
 

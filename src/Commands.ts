@@ -34,7 +34,7 @@ export class Commands {
         output.show(true);
 
         const unreferenced = project.getAllDefinitions()
-            .filter(d => CHECKED_KINDS.has(d.kind) && project.getReferences(d.key).length === 0)
+            .filter(d => CHECKED_KINDS.has(d.kind) && project.getReferencesToDefinition(d).length === 0)
             .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
         for (const def of unreferenced)
             output.appendLine(`${keyName(def.key)} (${kindText(def.kind)}), ${path.relative(baseDir, def.file)}:${def.line + 1}`);

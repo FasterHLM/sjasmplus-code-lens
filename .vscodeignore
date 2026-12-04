@@ -10,6 +10,7 @@ tsconfig.json
 .github
 design/
 notes.md
+AGENTS.md
 *.vsix
 *.vsix.zip
 .*/
