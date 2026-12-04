@@ -1,5 +1,7 @@
 # sjasmplus Code Lens
 
+**English** | [Русский](README.ru.md)
+
 A Visual Studio Code extension for Z80 assembly written for [sjasmplus](https://github.com/z00m128/sjasmplus), aimed mainly at ZX Spectrum development. It understands your project the way sjasmplus does: modules, local labels, structs, macros, `INCLUDE`s. So reference counts, navigation and renaming are exact, not a text search.
 
 > **Status:** preview. Questions and discussion in the [Telegram chat](https://t.me/sjasmpluscodelens), bug reports and ideas in the [issues](https://github.com/kolnogorov/sjasmplus-code-lens/issues).
