@@ -38,7 +38,7 @@ export class HoverProvider implements vscode.HoverProvider {
         for (const {occurrence, keys} of keysAt(project, document.fileName, position)) {
             for (const key of keys) {
                 // Hovering the definition itself: only if it has comments
-                const defs = project.getDefinitions(key, occurrence.roots);
+                const defs = project.getDefinitionsOrOthers(key, occurrence.roots);
                 for (const def of defs.slice(0, 5)) {
                     const isSelf = occurrence.isDef && def.line === occurrence.line && def.start === occurrence.start;
                     const md = this.describe(project, def, isSelf);

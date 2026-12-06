@@ -848,3 +848,26 @@ suite('sjasm project', () => {
 		assert.equal(p.getReferences('L:lbl').length, 0);
 	});
 });
+
+
+suite('sjasm project: where a reference leads when its assembly has no definition', () => {
+
+	test('to the definitions of the other assemblies', () => {
+		const p = makeProject({
+			'main.asm': '    DEVICE ZXSPECTRUM48\n    include "lib.asm"\n;   include "variant.asm"\n    ld a,(sys.flag)\n    if exist Option\n    endif',
+			'lib.asm': '    module sys\nflag db 0\n    endmodule',
+			'variant.asm': 'Option equ 1\n    ld a,(sys.flag)'
+		});
+		const at = (file: string, line: number, text: string) => p.occurrencesAt(filePath(file), line, p.getLines(filePath(file))![line].indexOf(text) + 1)[0];
+		// The variant that is not included uses the module of the program
+		const flag = at('variant.asm', 1, 'sys.flag');
+		assert.deepEqual(p.getDefinitions(flag.key!, flag.roots), []);
+		assert.deepEqual(p.getDefinitionsOrOthers(flag.key!, flag.roots).map(d => path.basename(d.file)), ['lib.asm']);
+		// The program asks for a label of the variant
+		const option = at('main.asm', 4, 'Option');
+		assert.deepEqual(p.getDefinitionsOrOthers(option.key!, option.roots).map(d => path.basename(d.file)), ['variant.asm']);
+		// Its own definition only, when it has one
+		const own = at('main.asm', 3, 'sys.flag');
+		assert.deepEqual(p.getDefinitionsOrOthers(own.key!, own.roots).map(d => path.basename(d.file)), ['lib.asm']);
+	});
+});

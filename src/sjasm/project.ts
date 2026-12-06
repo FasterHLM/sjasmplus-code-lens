@@ -485,6 +485,17 @@ export class Project {
 
 
 	/**
+	 * The definitions of a symbol in the given assemblies or, if they have none, in the others:
+	 * a variant that the program does not include now ("include" commented out), a label that a
+	 * file uses which no program includes. Where to go from a reference (go to definition, hover).
+	 */
+	public getDefinitionsOrOthers(key: string, roots: readonly number[]): SymbolDef[] {
+		const own = this.getDefinitions(key, roots);
+		return own.length > 0 ? own : this.getDefinitions(key);
+	}
+
+
+	/**
 	 * The references of a symbol (unique locations).
 	 * For struct fields the references to the fields of all struct instances are included.
 	 */

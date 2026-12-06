@@ -74,8 +74,9 @@ suite('sjasmplus Code Lens in VS Code', () => {
 			const hover = await vscode.commands.executeCommand<vscode.Hover[]>('vscode.executeHoverProvider', doc.uri, pos(doc, 'jr c,const', 6));
 			assert.deepEqual(hover.flatMap(h => h.contents).length, 1);
 			assert.deepEqual(lines(await defs('jr shared_entry', 4)), ['intro_shared.inc:0']);
+			// Not in this assembly: the label of another one is still where it leads
 			if (file === 'intro_198.asm')
-				assert.deepEqual(lines(await defs('call start', 6)), []);
+				assert.deepEqual(lines(await defs('call start', 6)), ['main.asm:5']);
 			const lenses = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', doc.uri, 100);
 			assert.equal(lenses.find(l => l.range.start.line === label.line)?.command?.title, `${refCount} references`);
 			const refs = await vscode.commands.executeCommand<vscode.Location[]>('vscode.executeReferenceProvider', doc.uri, label);
