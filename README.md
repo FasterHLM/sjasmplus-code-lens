@@ -11,10 +11,10 @@ A Visual Studio Code extension for Z80 assembly written for [sjasmplus](https://
 - Syntax highlighting for sjasmplus sources and listing files, also in Markdown code blocks
 - Code lenses with the number of references above labels, constants, structs, struct fields, macros and defines
 - Go to Definition, Find All References, Rename
-- Hover with the comments above a definition
+- Hover with the comments above a definition, the value of a constant (`EQU`, `DEFL`) and the forms of a number (decimal, hex, binary)
 - Completions of labels, local labels, macros, defines, instructions and directives
 - Outline view, breadcrumbs, "Go to Symbol in Workspace"
-- Problems for labels that are not defined ("Label not found")
+- Problems for labels that are not defined ("Label not found"), with quick fixes: the label that was meant, in another module or with another case or a typo
 - `IFDEF`/`IFNDEF` blocks that are not assembled are dimmed
 - Semantic highlighting: code labels, data, constants, structs, fields, macros, defines and modules in their own colors
 - Formatting that adapts to the style of each file
@@ -51,11 +51,13 @@ The key bindings are the defaults of VS Code on Windows and Linux.
 | Go to a definition | F12 or Ctrl+click. On `vdp.Cls` a click on `vdp` goes to the module, on `Cls` to the label. On an `INCLUDE` line it opens the file. On a struct instance field (`pos.x`) it shows the instance and the field of the struct. |
 | Peek a definition | Alt+F12 |
 | Rename a label, struct, field, macro, define or module | F2. Only the part of each name that belongs to the symbol changes: renaming `clear` in module `util` turns `util.clear` into `util.cls` and `util.clear.fast` into `util.cls.fast`. |
-| Read the description of a routine | Hover the label: the comment lines above the definition are shown |
+| Read the description of a routine | Hover the label: the comment lines directly above the definition are shown. Only lines that hold nothing but a comment count; a comment behind code belongs to that code. |
+| See the value of a constant | Hover the name of an `EQU` or `DEFL`, at the definition or at a use: `= 22528 (0x5800, %0101100000000000)`, when the value is known (see the limitations of the evaluation of `IF`); hover a number to see its forms |
 | Complete a name | Ctrl+Space. Typing `.` lists the local labels of the current routine, `module.` the labels of the module. |
 | Jump within the file | Outline view in the Explorer, breadcrumbs above the editor, or Ctrl+Shift+O |
 | Jump to any symbol of the project | Ctrl+T, then type a part of the name |
 | See undefined labels | Problems panel (Ctrl+Shift+M) |
+| Fix a label that is not found | Quick fix (Ctrl+.) on the warning: `Change to 'util.clear'` |
 | Find dead code | Right-click in the editor > "Find Labels with no Reference". The list appears in the Output panel. |
 | Format | Shift+Alt+F for the file, Ctrl+K Ctrl+F for the selection, or `"editor.formatOnSave": true` |
 | Fold | The arrows next to the line numbers: labels, comment blocks, `MODULE`, `STRUCT`, `MACRO`, `DUP`/`REPT`, `IF`, `LUA` (a label folds up to the next label, within the block it is in) |
@@ -67,10 +69,12 @@ The key bindings are the defaults of VS Code on Windows and Linux.
 
 References to labels that are defined nowhere are reported, like sjasmplus would. To keep this free of false alarms, these are not reported:
 
-- code in `IFDEF`/`IFNDEF` blocks that are not assembled (these are dimmed; set `defines` for the defines of your command line),
+- code in `IFDEF`/`IFNDEF` blocks that are not assembled, and in `IF`/`IFN`/`ELSEIF` blocks whose condition is known to be false (these are dimmed; set `defines` for the defines of your command line, with a value where the build gives one: `["RELEASE", "LEVEL=3"]`),
 - macro arguments and macro bodies, the values of `DEFINE`s, the text of `ASSERT` messages,
 - a label that `IF EXIST label` / `IFN EXIST label` tests, and the uses of it in the blocks of that condition (including `ELSE`): the label may be absent there by design,
 - files that no program includes. A program is a main file with `DEVICE`, `OUTPUT` or one of the `SAVE...` directives; other files are fragments, e.g. old code lying around.
+
+A quick fix (Ctrl+.) offers up to three labels that the name may have meant, written the way they resolve at that place: a label of another module with its module (`clear` for `util.clear`), a local label with the label it belongs to (`.loop` for `start.loop`), a label with another case, and, if there is none of these, a label that differs by a typo (a changed, missing, added or swapped letter; names of up to three characters have no typos). Inside a module the name of the module is left out, and a global label that a name of the module hides is written with `@`. The names that macro expansions make are not offered.
 
 ### Formatting
 
@@ -157,7 +161,7 @@ All settings start with `sjasmplus-code-lens.` and can be set per workspace fold
 | Setting | Default | Description |
 |---|---|---|
 | `includePaths` | `[]` | Directories searched for `INCLUDE` files, like `-i`/`--inc`. Relative to the workspace folder, `${workspaceFolder}` may be used. The workspace folder itself is always searched. |
-| `defines` | `[]` | Defines of the command line (`-D`), e.g. `["_DEBUG_"]`. Used to know which `IFDEF`/`IFNDEF` blocks are assembled. |
+| `defines` | `[]` | Defines of the command line (`-D`), e.g. `["_DEBUG_", "LEVEL=3"]` (`NAME=TEXT` gives the text, `NAME` the text 1). Used to know which `IFDEF`/`IFNDEF` blocks and `IF` conditions are assembled. |
 | `dirbol` | `false` | Directives at the beginning of a line, like `--dirbol`. |
 | `syntax` | `""` | The letters of the command line option `--syntax=`, e.g. `"abfs"` (the whole option `"--syntax=abfs"` is accepted too). Only `s` is followed: macro arguments replace whole words only, with no sub-words delimited by underscores. `OPT --syntax=...` in the source adds to it, `OPT reset` goes back to the defaults. The letter `s` works with sjasmplus 1.18.3 or later; sjasmplus 1.18.2 ignores it. |
 | `excludeFiles` | `""` | Glob of files to leave out, e.g. `**/{old,_archive}/**`. Worth it for folders with sources of other assemblers: they are indexed too and slow down large workspaces. |
@@ -167,7 +171,8 @@ All settings start with `sjasmplus-code-lens.` and can be set per workspace fold
 | Setting | Default | Description |
 |---|---|---|
 | `enableCodeLenses` | `true` | Reference counts above the labels. |
-| `enableHovering` | `true` | Comments of a definition when hovering. |
+| `codeLensKinds` | all | Which symbols get a reference count: any of `labels` (also data labels), `constants` (`EQU`, `DEFL`), `structs` (with their fields), `macros`, `defines`. Leave `defines` out, for example, if most of them are read only by your build script and show `0 references`. An empty list shows none. |
+| `enableHovering` | `true` | Comments of a definition, the value of a constant and the forms of a number when hovering. |
 | `enableCompletions` | `true` | Completions. |
 | `completionsRequiredLength` | `1` | Characters to type before completions are offered (not needed after a `.`). |
 | `enableGotoDefinition` | `true` | Go to Definition. |
@@ -203,7 +208,7 @@ All settings start with `sjasmplus-code-lens.` and can be set per workspace fold
 |---|---|---|
 | `hexCalculator.showInExplorer` | `true` | Show the calculator in the Explorer. |
 | `hexCalculator.showInDebug` | `true` | Show the calculator in Run and Debug. |
-| `hexCalculator.hexPrefix` | `0x` | *user* Prefix of hex values, e.g. `$` or `#`. |
+| `hexCalculator.hexPrefix` | `0x` | *user* Prefix of hex values in the calculator and in the hover, e.g. `$` or `#`. |
 
 ## Commands
 
@@ -215,8 +220,8 @@ All settings start with `sjasmplus-code-lens.` and can be set per workspace fold
 
 ## Limitations
 
-- Conditions with expressions (`IF`, `IFN`, `IFUSED`) are not evaluated; their blocks count as assembled.
-- Labels inside macros are resolved where the macro is used. A label whose name contains a macro parameter (`tag_exit` with the parameter `tag`) is also known under the name of each expansion (`gb_exit` for `decode gb`), as a derived definition: go to definition leads to the label in the macro, and its reference count includes the uses of the expanded names. Such names cannot be renamed. Arguments that are not a name (numbers, expressions, strings) and references inside macro bodies are not substituted; names glued together by `DEFINE` substitution are not followed.
+- `IF`, `IFN` and `ELSEIF` are evaluated when everything the condition needs is known at that line: numbers, strings, `DEFINE`s (their text is put in, as sjasmplus does), `defines` of the settings and constants (`EQU`, `DEFL`) defined before, with the operators of sjasmplus (32-bit signed numbers, "true" is -1, a string is a number made of its last four characters). Values that depend on the pass or the address (`$`, `__PASS__`), labels that are not constants, a `DEFINE` made in a loop, a macro, a branch we do not know or by Lua, `DEFINE+`, and `IFUSED` are not known: such a block counts as assembled. In `DUP`, `REPT` and `WHILE` only what cannot change is known (numbers, strings, `EQU` constants): the body is walked once but runs many times, and may change a variable (`DEFL`) or a define below the condition. After an `INCLUDE` of a file that is not found the values of the `DEFL` variables and of the defines are forgotten, the file may have changed them. A division by zero or any other error makes the condition unknown.
+- Labels inside macros are resolved where the macro is used. A label whose name contains a macro parameter (`tag_exit` with the parameter `tag`) is also known under the name of each expansion (`gb_exit` for `decode gb`), as a derived definition: go to definition leads to the label in the macro, and its reference count includes the uses of the expanded names. Such names are offered by completions and workspace symbols, and are not made in a block that is not assembled (as in sjasmplus). They cannot be renamed. Arguments that are not a name (numbers, expressions, strings) and references inside macro bodies are not substituted; names glued together by `DEFINE` substitution are not followed.
 - `OPT --syntax=...` in the source and the setting `syntax` (the command line `--syntax=...`) are followed for macro arguments only: with the letter `s` an argument replaces whole words, otherwise also sub-words delimited by underscores (`OPT push`/`pop`/`reset` are followed: the letters add to the command line, `reset` goes back to the defaults, as in sjasmplus). Other syntax options are not known; highlighting follows the sjasmplus defaults.
 - Each listing file is indexed on its own.
 
