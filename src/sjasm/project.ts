@@ -56,6 +56,11 @@ export interface SymbolRef {
 	inactive?: boolean;
 	/** May legitimately stay unresolved: macro arguments and bodies, IFDEF checks. */
 	soft?: boolean;
+	/**
+	 * Resolved only to a definition outside the program of the walk (another program, or a block that is
+	 * not assembled): the key leads to it, but for the assembler the label is not found.
+	 */
+	missing?: boolean;
 }
 
 
@@ -356,6 +361,8 @@ export class Project {
 	/** Roots that are programs (see PROGRAM_DIRECTIVES). */
 	protected programRoots = new Set<number>();
 	protected unresolved: SymbolRef[] = [];
+	/** Roots whose walk could not see everything (an INCLUDE not found or in a macro, Lua that assembles lines). */
+	protected incompleteRoots = new Set<number>();
 
 	// Walk state shared by all roots
 	protected pending: PendingRef[] = [];
@@ -609,6 +616,7 @@ export class Project {
 		this.derived.clear();
 		this.rootKeys = [];
 		this.unresolved = [];
+		this.incompleteRoots.clear();
 		this.pending = [];
 		this.tempDefs = [];
 		this.tempRefs = [];
@@ -710,6 +718,19 @@ export class Project {
 	}
 
 
+	/** A root that is a program and whose walk saw all of its code: what it does not define it does not have. */
+	protected isClosedProgram(root: number): boolean {
+		return this.programRoots.has(root) && !this.incompleteRoots.has(root);
+	}
+
+
+	/** Code the walk does not see runs here (an INCLUDE that is not found or that a macro does, Lua that assembles lines). */
+	protected unseenCode(state: WalkState) {
+		state.knownDefines = false;	// It may define names
+		this.incompleteRoots.add(state.root);
+	}
+
+
 	/** True inside a conditional block that is known not to be assembled. */
 	protected isInactive(state: WalkState): boolean {
 		return state.conditions.includes(false);
@@ -797,6 +818,9 @@ export class Project {
 
 	/** Defines and labels created by Lua scripts: sj.insert_define("name", ...), sj.insert_label("name", ...). */
 	protected processLuaLine(entry: FileEntry, lineText: string, line: number, state: WalkState) {
+		// sj.parse_line(), sj.parse_code(), _pl() and _pc() assemble lines we do not see
+		if (/(\bsj\s*\.\s*parse_(line|code)|(^|[^\w.])_p[lc])\s*\(/.test(lineText) && !this.isInactive(state))
+			this.unseenCode(state);
 		const regex = /\bsj\s*\.\s*insert_(define|label)\s*\(\s*(["'])([^"']+)\2/g;
 		let m: RegExpExecArray | null;
 		while ((m = regex.exec(lineText))) {
@@ -1296,8 +1320,8 @@ export class Project {
 				this.addInclude(fileKey(entry.path), {line, start: operand.start, end: operand.end, target: target && this.files.get(target)?.path});
 				if (target && !state.macro)
 					this.walkFile(target, state);
-				else if (!target && !this.isInactive(state))
-					state.knownDefines = false;	// The file we can't see may define names
+				else if (!this.isInactive(state))
+					this.unseenCode(state);	// Not found, or included by each expansion of a macro: not walked
 				return;
 			}
 			case 'dup':
@@ -1469,7 +1493,8 @@ export class Project {
 				this.refsByKey.set(ref.key, list = []);
 			list.push(ref);
 		}
-		else
+		// Not found by the assembler: unresolved, or found only outside the program
+		if (!ref.key || ref.missing)
 			this.unresolved.push(ref);
 	}
 
@@ -1501,10 +1526,13 @@ export class Project {
 			this.defsByKey.set(def.key, list = []);
 		// Same definition reached again (e.g. file included twice, macro replayed)
 		const existing = list.find(e => e.line === def.line && e.start === def.start && fileKey(e.file) === fileKey(def.file) && e.root === def.root);
+		// What the program has: a definition in a block that is not assembled does not count
+		// (a file walked twice may assemble it the second time)
+		if (!this.isInactive(state))
+			this.rootKeys[state.root]?.add(def.key);
 		if (existing)
 			return existing;
 		list.push(def);
-		this.rootKeys[state.root]?.add(def.key);
 		if (def.derivedFrom) {
 			let set = this.derived.get(def.derivedFrom);
 			if (!set)
@@ -1566,7 +1594,12 @@ export class Project {
 			// Prefer definitions of the same root, then any
 			const rootKeys = this.rootKeys[ref.root];
 			let key = candidates.find(c => rootKeys?.has(c));
-			key ??= candidates.find(c => this.defsByKey.has(c));
+			if (!key) {
+				key = candidates.find(c => this.defsByKey.has(c));
+				// A program that saw all its code does not have it: the label is elsewhere (or not assembled)
+				if (key?.startsWith('L:') && this.isClosedProgram(ref.root))
+					ref.missing = true;
+			}
 			ref.key = key;
 			this.storeRef(ref);
 		}
