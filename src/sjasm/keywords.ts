@@ -80,11 +80,12 @@ export const SAVE_KEYWORDS = words(`
 `);
 
 
-/** Defines predefined by sjasmplus (case sensitive). */
+/** Defines and labels predefined by sjasmplus (case sensitive; relocate_* come with RELOCATE_START). */
 export const PREDEFINED = new Set(`
 	__SJASMPLUS__ __VERSION__ __ERRORS__ __WARNINGS__ __DATE__ __TIME__ __PASS__
 	__INCLUDE_LEVEL__ __BASE_FILE__ __FILE__ __LINE__ __COUNTER__
 	_SJASMPLUS _VERSION _RELEASE _ERRORS _WARNINGS
+	relocate_count relocate_size
 `.trim().split(/\s+/));
 
 

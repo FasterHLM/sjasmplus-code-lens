@@ -1463,3 +1463,12 @@ suite('sjasm project: quick fix candidates', () => {
 		assert.deepEqual(fragment.suggestLabels(filePath('frag.asm'), 0, 'prnt'), ['print']);
 	});
 });
+
+
+suite('sjasm project: labels that sjasmplus has without a definition', () => {
+
+	test('relocate_count and relocate_size, IFUSED and IFNUSED of an absent label', () => {
+		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    RELOCATE_START\n    RELOCATE_TABLE\n    RELOCATE_END\n    dw relocate_count, relocate_size\n    IFNUSED nolabel\n    nop\n    ENDIF\n    IFUSED other\n    ENDIF'});
+		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
+	});
+});
