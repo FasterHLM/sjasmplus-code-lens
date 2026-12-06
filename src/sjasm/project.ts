@@ -1250,7 +1250,8 @@ export class Project {
 			case 'ifn':
 			case 'ifused':
 			case 'ifnused': {
-				const existNames = this.collectRefs(operands, state, file, line, false, false);
+				// IFUSED/IFNUSED test a label that may be absent, like IF EXIST
+				const existNames = this.collectRefs(operands, state, file, line, false, false, op === 'ifused' || op === 'ifnused');
 				state.conditions.push(undefined);
 				state.conditionTaken.push(undefined);
 				if (existNames.length > 0)
@@ -1372,8 +1373,9 @@ export class Project {
 	 * @param isBranch Allows the old temporary label syntax "1B"/"1F".
 	 * @param hasCondition Operands may be conditions (jp z,...), also in
 	 * multi-argument form (call x, z,y).
+	 * @param allTested All the names are tested labels that may be absent (IFUSED, IFNUSED), like after EXIST.
 	 */
-	protected collectRefs(tokens: Token[], state: WalkState, file: string, line: number, isBranch: boolean, hasCondition: boolean): string[] {
+	protected collectRefs(tokens: Token[], state: WalkState, file: string, line: number, isBranch: boolean, hasCondition: boolean, allTested = false): string[] {
 		// Names tested by "exist": they may be absent, the reference is soft and so are the ones in the guarded blocks
 		const existNames: string[] = [];
 		let afterExist = false;
@@ -1387,7 +1389,7 @@ export class Project {
 			if (t.kind !== TokenKind.Ident)
 				continue;
 			const lower = t.text.toLowerCase();
-			const tested = afterExist;
+			const tested = allTested || afterExist;
 			afterExist = lower === 'exist';
 			if (REGISTERS.has(lower) || WORD_OPERATORS.has(lower) || PREDEFINED.has(t.text))
 				continue;

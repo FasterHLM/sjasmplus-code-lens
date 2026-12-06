@@ -848,3 +848,12 @@ suite('sjasm project', () => {
 		assert.equal(p.getReferences('L:lbl').length, 0);
 	});
 });
+
+
+suite('sjasm project: labels that sjasmplus has without a definition', () => {
+
+	test('relocate_count and relocate_size, IFUSED and IFNUSED of an absent label', () => {
+		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    RELOCATE_START\n    RELOCATE_TABLE\n    RELOCATE_END\n    dw relocate_count, relocate_size\n    IFNUSED nolabel\n    nop\n    ENDIF\n    IFUSED other\n    ENDIF'});
+		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
+	});
+});
