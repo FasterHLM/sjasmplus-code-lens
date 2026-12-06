@@ -1174,3 +1174,13 @@ suite('sjasm project: values that code we do not see may change', () => {
 		}
 	});
 });
+
+
+suite('sjasm project: the value of a constant made of a string', () => {
+
+	test('is not shown, also through a define', () => {
+		const p = makeProject({'main.asm': '    DEFINE S "ab"\nX EQU S\nY EQU "ab"\nZ EQU 2+3'});
+		const value = (name: string) => p.getConstantValue(p.getAllDefinitions().find(d => d.name === name)!);
+		assert.deepEqual([value('X'), value('Y'), value('Z')], [undefined, undefined, 5]);
+	});
+});

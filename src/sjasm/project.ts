@@ -447,6 +447,16 @@ export class Project {
 	}
 
 
+	/** The parse result of a line of a file known to the project (parsed once per text, not per hover). */
+	public getParsedLine(filePath: string, line: number): {text: string, parsed: ParsedLine} | undefined {
+		const entry = this.files.get(fileKey(filePath));
+		if (!entry)
+			return undefined;
+		const parsed = this.getParsed(entry);
+		return line < parsed.lines.length ? {text: parsed.lines[line], parsed: parsed.parsed[line]} : undefined;
+	}
+
+
 	/** Re-analyzes the project if something changed. */
 	public update() {
 		if (!this.dirty)
@@ -1133,7 +1143,10 @@ export class Project {
 			const value = this.isCertain(state) ? (evaluateExpression(first.operands, this.evalEnv(state)) ?? null) : null;
 			state.constants.set(def.key, value);
 			// A string is a number made of its characters for sjasmplus: shown as a value it would only confuse
-			this.noteConstantValue(def, first.operands.some(t => t.kind === TokenKind.String) ? null : value);
+			// (also a string that a define puts in: DEFINE S "ab" / X EQU S)
+			const text = (t: Token) => t.kind === TokenKind.Ident ? state.defineValues.get(t.text) : undefined;
+			const isString = first.operands.some(t => t.kind === TokenKind.String || /["']/.test(text(t) ?? ''));
+			this.noteConstantValue(def, isString ? null : value);
 			if (kind === 'defl')
 				state.variables.add(def.key);
 		}

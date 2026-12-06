@@ -53,17 +53,20 @@ export class HoverProvider implements vscode.HoverProvider {
             }
         }
         if (texts.length === 0)
-            return this.hoverNumber(document, position, hexPrefix);
+            return this.hoverNumber(project, document, position, hexPrefix);
         return new vscode.Hover(texts);
     }
 
 
     /** The forms of the number under the cursor (decimal, hex, binary), if it is not a symbol. */
-    protected hoverNumber(document: vscode.TextDocument, position: vscode.Position, hexPrefix: string): vscode.Hover | undefined {
+    protected hoverNumber(project: Project, document: vscode.TextDocument, position: vscode.Position, hexPrefix: string): vscode.Hover | undefined {
         // A listing has addresses and bytes in it, a block comment and a Lua block are not code
         if (document.languageId !== SOURCE_LANGUAGE)
             return undefined;
-        const line = parseText(document.getText()).parsed[position.line];
+        // The project has the lines parsed; the document is parsed only if the project has another text
+        const known = project.getParsedLine(document.fileName, position.line);
+        const line = known && known.text === document.lineAt(position.line).text && project.getLines(document.fileName)?.length === document.lineCount
+            ? known.parsed : parseText(document.getText()).parsed[position.line];
         if (!line || line.inBlockComment || line.lua)
             return undefined;
         const found = numberAt(document.lineAt(position.line).text, position.character);
