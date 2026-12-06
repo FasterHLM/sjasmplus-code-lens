@@ -848,3 +848,12 @@ suite('sjasm project', () => {
 		assert.equal(p.getReferences('L:lbl').length, 0);
 	});
 });
+
+
+suite('sjasm project: a define that opens a string', () => {
+
+	test('the rest of the line is in the string', () => {
+		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE QUOTE "\n    DISPLAY QUOTE _ __FILE__ contains examples of syntax"\n    DEFINE Q2 \'it\'\'s\'\n    db Q2, missing'});
+		assert.deepEqual(p.getReportableUnresolved().map(r => `${r.line}:${r.written}`), ['4:missing']);
+	});
+});
