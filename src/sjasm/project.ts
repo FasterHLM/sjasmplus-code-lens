@@ -10,6 +10,7 @@
  * references are resolved against the definitions.
  */
 import * as path from 'path';
+import {EvalEnv, evaluateCondition, evaluateExpression} from './expression';
 import {Token, TokenKind} from './lexer';
 import {FileOperand, getFileOperand, LabelField, ParsedLine, ParsedText, parseText, Statement} from './parser';
 import {BINARY_DIRECTIVES, BRANCHES, CONDITIONS, DATA_DIRECTIVES, DEFL_DIRECTIVES, DIRECTIVES, EQU_DIRECTIVES, MNEMONICS, NON_EXPRESSION_DIRECTIVES, PREDEFINED, REGISTERS, SAVE_DIRECTIVES, SAVE_KEYWORDS, TRANSPARENT_DIRECTIVES, WORD_OPERATORS} from './keywords';
@@ -165,6 +166,14 @@ interface WalkState {
 	defines: Set<string>;
 	/** Values of the DEFINEs seen so far. */
 	defineValues: Map<string, string>;
+	/** DEFINEs whose text is not known in an expression: DEFINE+, DEFARRAY, defined by Lua. */
+	opaqueDefines: Set<string>;
+	/** The values of the constants (EQU, DEFL) defined so far, by key; null if the value is not known. */
+	constants: Map<string, number | null>;
+	/** The keys of the DEFL variables: their values change, the values of EQU do not. */
+	variables: Set<string>;
+	/** Inside DUP/REPT/WHILE: a line is walked once, but it runs many times, so what it assigns is not known. */
+	loopDepth: number;
 	/**
 	 * Set while replaying a macro body. 'args' are the arguments of the
 	 * invocation by parameter name (only the ones that were given).
@@ -358,6 +367,8 @@ export class Project {
 	protected defsByFile = new Map<string, SymbolDef[]>();
 	/** The names made by macro expansions: they are not in defsByFile (no text of their own). */
 	protected madeDefs: SymbolDef[] = [];
+	/** The values of the constants by the place of the definition (null: not known, or not the same in every walk). */
+	protected constantValues = new Map<string, number | null>();
 	protected includes = new Map<string, IncludeLink[]>();
 	protected scopes = new Map<string, ScopePoint[]>();
 	/**
@@ -455,6 +466,16 @@ export class Project {
 		if (!entry)
 			return undefined;
 		return this.getParsed(entry).lines;
+	}
+
+
+	/** The parse result of a line of a file known to the project (parsed once per text, not per hover). */
+	public getParsedLine(filePath: string, line: number): {text: string, parsed: ParsedLine} | undefined {
+		const entry = this.files.get(fileKey(filePath));
+		if (!entry)
+			return undefined;
+		const parsed = this.getParsed(entry);
+		return line < parsed.lines.length ? {text: parsed.lines[line], parsed: parsed.parsed[line]} : undefined;
 	}
 
 
@@ -568,6 +589,16 @@ export class Project {
 
 
 	/**
+	 * The value of a constant (EQU, DEFL) at its definition, if it is known: the line runs once and
+	 * its expression is made of known values (see isCertain). Undefined if not, also for a string.
+	 */
+	public getConstantValue(def: SymbolDef): number | undefined {
+		this.update();
+		return this.constantValues.get(this.constantKey(def)) ?? undefined;
+	}
+
+
+	/**
 	 * Unresolved references worth reporting: not in blocks that are not
 	 * assembled, not in macros or defines, and in files that belong to a
 	 * program (files no program includes are fragments, e.g. old code).
@@ -636,6 +667,7 @@ export class Project {
 		this.occurrences.clear();
 		this.defsByFile.clear();
 		this.madeDefs = [];
+		this.constantValues.clear();
 		this.includes.clear();
 		this.scopes.clear();
 		this.inactiveLines.clear();
@@ -724,12 +756,26 @@ export class Project {
 
 
 	protected newState(root: number): WalkState {
+		// -DNAME=VALUE gives the text VALUE, -DNAME the text 1 (like sjasmplus)
+		const defines = new Set<string>();
+		const defineValues = new Map<string, string>();
+		for (const entry of this.options.defines ?? []) {
+			const m = /^\s*([^=\s]+)\s*(?:=(.*))?$/.exec(entry);
+			if (m) {
+				defines.add(m[1]);
+				defineValues.set(m[1], m[2] === undefined ? '1' : m[2].trim());
+			}
+		}
 		return {
 			root,
 			modules: [],
 			lastLabel: {name: '_', global: false},
-			defines: new Set(this.options.defines ?? []),
-			defineValues: new Map(),
+			defines,
+			defineValues,
+			opaqueDefines: new Set(),
+			constants: new Map(),
+			variables: new Set(),
+			loopDepth: 0,
 			wholeWordArgs: syntaxWholeWords(this.options.syntax),
 			wholeWordArgsStack: [],
 			softExist: [],
@@ -746,6 +792,64 @@ export class Project {
 	/** True inside a conditional block that is known not to be assembled. */
 	protected isInactive(state: WalkState): boolean {
 		return state.conditions.includes(false);
+	}
+
+
+	/**
+	 * True if what a line assigns is certain: it runs once (not in a loop or a macro body) and no
+	 * condition on the way is unknown (then it may or may not run).
+	 */
+	protected isCertain(state: WalkState): boolean {
+		return !state.macro && state.loopDepth === 0 && !state.conditions.includes(undefined);
+	}
+
+
+	/**
+	 * Code the walk does not see runs here (an INCLUDE that is not found or that a macro does, Lua that
+	 * assembles lines): it may define names, change the variables (DEFL) and the text of the defines.
+	 */
+	protected unseenCode(state: WalkState) {
+		state.knownDefines = false;
+		for (const key of state.variables)
+			state.constants.set(key, null);
+		for (const name of state.defines)
+			state.opaqueDefines.add(name);
+	}
+
+
+	/** What an expression needs to know: the defines and constants seen so far in this walk. */
+	protected evalEnv(state: WalkState): EvalEnv {
+		return {
+			// The parts of a name between underscores are replaced, too, unless OPT --syntax=s
+			subwords: !state.wholeWordArgs,
+			define: name => {
+				// A macro parameter is replaced by the argument first: not the define of the same name
+				if (state.macro?.params.has(name))
+					return null;
+				if (!state.defines.has(name))
+					return undefined;
+				// In a loop the body may change a define below the condition, and the next pass sees the new text
+				if (state.loopDepth > 0)
+					return null;
+				const text = state.defineValues.get(name);
+				return text === undefined || state.opaqueDefines.has(name) ? null : text;
+			},
+			constant: name => {
+				for (const key of this.labelCandidates(name, state)) {
+					const value = state.constants.get(key);
+					// In a loop the body may change a variable below the condition, and the next pass sees the new value
+					if (value !== undefined)
+						return state.loopDepth > 0 && state.variables.has(key) ? null : value;
+				}
+				return undefined;
+			}
+		};
+	}
+
+
+	/** True or false if the condition of an IF is known here, undefined if not. */
+	protected evaluateCondition(operands: Token[], state: WalkState): boolean | undefined {
+		return evaluateCondition(operands, this.evalEnv(state));
 	}
 
 
@@ -830,6 +934,9 @@ export class Project {
 
 	/** Defines and labels created by Lua scripts: sj.insert_define("name", ...), sj.insert_label("name", ...). */
 	protected processLuaLine(entry: FileEntry, lineText: string, line: number, state: WalkState) {
+		// sj.parse_line(), sj.parse_code(), _pl() and _pc() assemble lines we do not see
+		if (/(\bsj\s*\.\s*parse_(line|code)|(^|[^\w.])_p[lc])\s*\(/.test(lineText) && !this.isInactive(state))
+			this.unseenCode(state);
 		const regex = /\bsj\s*\.\s*insert_(define|label)\s*\(\s*(["'])([^"']+)\2/g;
 		let m: RegExpExecArray | null;
 		while ((m = regex.exec(lineText))) {
@@ -838,8 +945,12 @@ export class Project {
 			const loc = {file: entry.path, line, start, end: start + name.length};
 			if (m[1] === 'define') {
 				this.addDef(state, {key: 'D:' + name, name, kind: 'define', written: name, ...loc});
-				if (!this.isInactive(state))
+				if (!this.isInactive(state)) {
 					state.defines.add(name);
+					// What a Lua script gives it is not the text of an earlier DEFINE of the same name
+					state.defineValues.delete(name);
+					state.opaqueDefines.add(name);
+				}
 			}
 			else
 				this.addDef(state, {key: 'L:' + name, name, kind: 'label', written: name, ...loc});
@@ -1060,6 +1171,19 @@ export class Project {
 		if (setsLast)
 			state.lastLabel = setsLast;
 
+		// A constant: its value is known to the conditions that come later (if it is certain that and how the line runs)
+		if ((kind === 'equ' || kind === 'defl') && first && !entry.listing && !this.isInactive(state)) {
+			const value = this.isCertain(state) ? (evaluateExpression(first.operands, this.evalEnv(state)) ?? null) : null;
+			state.constants.set(def.key, value);
+			// A string is a number made of its characters for sjasmplus: shown as a value it would only confuse
+			// (also a string that a define puts in: DEFINE S "ab" / X EQU S)
+			const text = (t: Token) => t.kind === TokenKind.Ident ? state.defineValues.get(t.text) : undefined;
+			const isString = first.operands.some(t => t.kind === TokenKind.String || /["']/.test(text(t) ?? ''));
+			this.noteConstantValue(def, isString ? null : value);
+			if (kind === 'defl')
+				state.variables.add(def.key);
+		}
+
 		// A label made of a macro parameter ("tag_exit"): the expansion defines the name with
 		// the argument in it ("gb_exit"). The definition above stays the one in the source;
 		// the name of each expansion is derived from it (go to definition, reference counts). In a block
@@ -1151,6 +1275,12 @@ export class Project {
 
 		if (!st.op)
 			return;
+
+		// A line in DUP/REPT/WHILE is walked once and runs many times (see isCertain)
+		if (op === 'dup' || op === 'rept' || op === 'while')
+			state.loopDepth++;
+		else if (op === 'edup' || op === 'endr' || op === 'endw')
+			state.loopDepth = Math.max(0, state.loopDepth - 1);
 
 		// Macro invocation
 		if (st.op.kind === TokenKind.Ident && !st.inhibit) {
@@ -1248,6 +1378,11 @@ export class Project {
 						state.defines.add(name);
 						if (op.startsWith('define'))
 							state.defineValues.set(name, defineValue(lineText, operands));
+						// DEFINE+ and DEFARRAY, or a DEFINE whose branch, loop or macro we cannot follow: the text is not known
+						if (op === 'define' && this.isCertain(state))
+							state.opaqueDefines.delete(name);
+						else
+							state.opaqueDefines.add(name);
 					}
 				}
 				// The value is text that is substituted later, not necessarily a label
@@ -1263,6 +1398,7 @@ export class Project {
 					if (!this.isInactive(state)) {
 						state.defines.delete(nameToken.text);
 						state.defineValues.delete(nameToken.text);
+						state.opaqueDefines.delete(nameToken.text);
 					}
 				}
 				return;
@@ -1286,8 +1422,15 @@ export class Project {
 			case 'ifused':
 			case 'ifnused': {
 				const existNames = this.collectRefs(operands, state, file, line, false, false);
-				state.conditions.push(undefined);
-				state.conditionTaken.push(undefined);
+				// IF/IFN of a condition we can evaluate: the block is known to be assembled or not (IFUSED is not evaluated)
+				let value: boolean | undefined;
+				if (op === 'if' || op === 'ifn') {
+					value = this.evaluateCondition(operands, state);
+					if (value !== undefined && op === 'ifn')
+						value = !value;
+				}
+				state.conditions.push(value);
+				state.conditionTaken.push(value);
 				if (existNames.length > 0)
 					state.softExist.push({depth: state.conditions.length, names: new Set(existNames)});
 				return;
@@ -1310,9 +1453,15 @@ export class Project {
 				const existNames = this.collectRefs(operands, state, file, line, false, false);
 				if (existNames.length > 0)
 					state.softExist.push({depth: state.conditions.length, names: new Set(existNames)});
+				// Taken before: not this one. Not taken before: the condition decides. Not known before: not known.
 				const taken = state.conditionTaken[last];
-				state.conditions[last] = taken === true ? false : undefined;
-				state.conditionTaken[last] = taken === true ? true : undefined;
+				let value: boolean | undefined;
+				if (taken === true)
+					value = false;
+				else if (taken === false)
+					value = this.evaluateCondition(operands, state);
+				state.conditions[last] = value;
+				state.conditionTaken[last] = taken === true ? true : (taken === false ? value : undefined);
 				return;
 			}
 			case 'endif':
@@ -1331,8 +1480,8 @@ export class Project {
 				this.addInclude(fileKey(entry.path), {line, start: operand.start, end: operand.end, target: target && this.files.get(target)?.path});
 				if (target && !state.macro)
 					this.walkFile(target, state);
-				else if (!target && !this.isInactive(state))
-					state.knownDefines = false;	// The file we can't see may define names
+				else if (!this.isInactive(state))
+					this.unseenCode(state);	// Not found, or included by each expansion of a macro: not walked
 				return;
 			}
 			case 'dup':
@@ -1532,6 +1681,19 @@ export class Project {
 		const occurrence = {file, line, start, end, written, key, isDef, roots: [root]};
 		byPosition.set(id, occurrence);
 		return true;
+	}
+
+
+	protected constantKey(def: SymbolDef): string {
+		return fileKey(def.file) + ':' + def.line + ':' + def.start;
+	}
+
+
+	/** Keeps the value of a definition; a definition that was walked with another value (another root, a loop) has none. */
+	protected noteConstantValue(def: SymbolDef, value: number | null) {
+		const key = this.constantKey(def);
+		const old = this.constantValues.get(key);
+		this.constantValues.set(key, old === undefined || old === value ? value : null);
 	}
 
 
