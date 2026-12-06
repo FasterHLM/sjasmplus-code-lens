@@ -805,7 +805,7 @@ export class Project {
 			if (DIRECTIVES.has(st.opLower) || MNEMONICS.has(st.opLower))
 				return st.opLower;
 			const text = this.defineValues.get(st.opText);
-			return text ? text.trim().split(/s+/)[0].toLowerCase() : st.opLower;
+			return text ? text.trim().split(/\s+/)[0].toLowerCase() : st.opLower;
 		};
 
 		// Find the roots: member files not included by other member files

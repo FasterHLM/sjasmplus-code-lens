@@ -1491,6 +1491,13 @@ suite('sjasm project: a define as the operator of a line', () => {
 		assert.equal(refKey(p, 'main.asm', 3, 'READ'), 'D:READ');
 	});
 
+	test('a define of a save directive makes the file a program', () => {
+		// Without the define the file is a fragment and its labels are not reported
+		// (with another program in the project: with none, every file counts)
+		const p = makeProject({'main.asm': '    DEFINE sb savebin\n    sb "a.bin", 0, 1\n    call missing', 'other.asm': '    DEVICE ZXSPECTRUM48'});
+		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), ['missing']);
+	});
+
 	test('a define that names itself is not followed forever', () => {
 		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE LOOP LOOP\n    LOOP'});
 		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
