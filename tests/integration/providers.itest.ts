@@ -194,7 +194,8 @@ suite('sjasmplus Code Lens in VS Code', () => {
 		let text = doc.getText();
 		for (const e of [...edits].sort((a, b) => doc.offsetAt(b.range.start) - doc.offsetAt(a.range.start)))
 			text = text.substring(0, doc.offsetAt(e.range.start)) + e.newText + text.substring(doc.offsetAt(e.range.end));
-		assert.deepEqual(text.split('\n'), ['\tnop', '\tinc a', '\tld a , b\t; c', 'label:\tret', '']);
+		// The fixture may be checked out with CRLF (git core.autocrlf on Windows)
+		assert.deepEqual(text.split(/\r?\n/), ['\tnop', '\tinc a', '\tld a , b\t; c', 'label:\tret', '']);
 	});
 
 	test('no color decorators for hex numbers', async () => {

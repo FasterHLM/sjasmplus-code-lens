@@ -140,6 +140,18 @@ function isKeyword(t: Token, index: number, opLower: string): boolean {
 }
 
 
+/**
+ * Directives with a file name: a name without quotes ends at whitespace or a comma, so the
+ * whitespace before a comma is part of the syntax there ("SAVETAP tape , CODE" with a define
+ * "tape" of out.tap); their commas are kept as written.
+ */
+const FILE_NAME_DIRECTIVES = new Set([
+	'include', 'includelua', 'incbin', 'binary', 'insert', 'inchob', 'inctrd', 'incbasic', 'output', 'tapout', 'hexout', 'labelslist', 'cspectmap',
+	'emptytrd', 'emptytap', 'savebin', 'savedev', 'savehob', 'savesna', 'savetap', 'savetrd', 'save3dos', 'saveamsdos', 'savecdt', 'savecpcsna',
+	'savecpr', 'savehex', 'savenex', 'shellexec', 'bplist'
+]);
+
+
 /** Rebuilds the code part of a line (from the first token to the last) with the token options applied. */
 function formatCode(line: string, tokens: Token[], options: FormatOptions): string {
 	let out = '';
@@ -162,9 +174,10 @@ function formatCode(line: string, tokens: Token[], options: FormatOptions): stri
 		let gap = line.substring(t.end, next.start);
 		const pureWhitespace = /^\s*$/.test(gap);
 		if (pureWhitespace) {
-			if (next.kind === TokenKind.Punct && next.text === ',' && options.commaSpace && options.commaSpace !== 'keep')
+			const commas = options.commaSpace && options.commaSpace !== 'keep' && !FILE_NAME_DIRECTIVES.has(opLower);
+			if (next.kind === TokenKind.Punct && next.text === ',' && commas)
 				gap = '';	// No whitespace before a comma
-			else if (t.kind === TokenKind.Punct && t.text === ',' && options.commaSpace && options.commaSpace !== 'keep')
+			else if (t.kind === TokenKind.Punct && t.text === ',' && commas)
 				gap = options.commaSpace === 'space' ? ' ' : '';
 			else if (statementIndex === 0 && gap.length > 0 && t.kind === TokenKind.Ident && next.kind !== TokenKind.Separator && options.operandSpacing && options.operandSpacing !== 'keep')
 				gap = options.operandSpacing === 'tab' ? '\t' : ' ';
@@ -241,7 +254,8 @@ export function formatText(text: string, options: FormatOptions, fromLine = 0, t
 	const detectedDir = mostFrequent(cols.filter((c, i) => unlabeled(i) && isDirectiveLine(infos[i]) && c < detectedInstr));
 	let dirCol = options.directiveColumn ?? 0;
 	if (dirCol <= 0)
-		dirCol = detectedDir === undefined ? instrCol : Math.max(0, detectedDir + shift);
+		// Not column 0: there a directive is a label (and an instruction column of 1 leaves no room left of it)
+		dirCol = detectedDir === undefined ? instrCol : Math.max(1, detectedDir + shift);
 
 	// Label and code of all lines (without the comment)
 	const codeParts = lines.map((line, i) => {

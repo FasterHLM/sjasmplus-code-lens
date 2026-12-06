@@ -144,3 +144,18 @@ suite('formatter', () => {
 		}
 	});
 });
+
+
+suite('formatter: the code stays the same for sjasmplus', () => {
+
+	test('a directive never goes to column 0 (it would be a label)', () => {
+		assert.deepEqual(format([' DEVICE ZXSPECTRUM48', ' org #8000', 'start:', '        nop', '        jr start'], {tabSize: 8, insertSpaces: true, instructionColumn: 4}),
+			[' DEVICE ZXSPECTRUM48', ' org #8000', 'start:', '    nop', '    jr start']);
+	});
+
+	test('the commas of directives with a file name stay as written', () => {
+		for (const commaSpace of ['none', 'space'] as const)
+			assert.deepEqual(format(['\tSAVETAP tape , CODE , "c" , start , 1', '\tld a , b'], {commaSpace}),
+				['\tSAVETAP tape , CODE , "c" , start , 1', commaSpace === 'none' ? '\tld a,b' : '\tld a, b']);
+	});
+});
