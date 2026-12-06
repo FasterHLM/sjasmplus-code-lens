@@ -748,6 +748,19 @@ export class Project {
 	}
 
 
+	/**
+	 * Code the walk does not see runs here (an INCLUDE that is not found or that a macro does, Lua that
+	 * assembles lines): it may define names, change the variables (DEFL) and the text of the defines.
+	 */
+	protected unseenCode(state: WalkState) {
+		state.knownDefines = false;
+		for (const key of state.variables)
+			state.constants.set(key, null);
+		for (const name of state.defines)
+			state.opaqueDefines.add(name);
+	}
+
+
 	/** What an expression needs to know: the defines and constants seen so far in this walk. */
 	protected evalEnv(state: WalkState): EvalEnv {
 		return {
@@ -865,6 +878,9 @@ export class Project {
 
 	/** Defines and labels created by Lua scripts: sj.insert_define("name", ...), sj.insert_label("name", ...). */
 	protected processLuaLine(entry: FileEntry, lineText: string, line: number, state: WalkState) {
+		// sj.parse_line(), sj.parse_code(), _pl() and _pc() assemble lines we do not see
+		if (/(\bsj\s*\.\s*parse_(line|code)|(^|[^\w.])_p[lc])\s*\(/.test(lineText) && !this.isInactive(state))
+			this.unseenCode(state);
 		const regex = /\bsj\s*\.\s*insert_(define|label)\s*\(\s*(["'])([^"']+)\2/g;
 		let m: RegExpExecArray | null;
 		while ((m = regex.exec(lineText))) {
@@ -1400,14 +1416,8 @@ export class Project {
 				this.addInclude(fileKey(entry.path), {line, start: operand.start, end: operand.end, target: target && this.files.get(target)?.path});
 				if (target && !state.macro)
 					this.walkFile(target, state);
-				else if (!target && !this.isInactive(state)) {
-					state.knownDefines = false;	// The file we can't see may define names
-					// ... and change the variables (DEFL) and the text of the defines
-					for (const key of state.variables)
-						state.constants.set(key, null);
-					for (const name of state.defines)
-						state.opaqueDefines.add(name);
-				}
+				else if (!this.isInactive(state))
+					this.unseenCode(state);	// Not found, or included by each expansion of a macro: not walked
 				return;
 			}
 			case 'dup':

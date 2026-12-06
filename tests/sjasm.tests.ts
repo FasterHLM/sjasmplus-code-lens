@@ -1110,3 +1110,15 @@ suite('sjasm project', () => {
 		assert.equal(p.getReferences('L:lbl').length, 0);
 	});
 });
+
+
+suite('sjasm project: values that code we do not see may change', () => {
+
+	test('an INCLUDE in a macro and Lua that assembles lines make the values unknown', () => {
+		// The IF would be false with the old value of x; sjasmplus assembles the block
+		for (const change of ['    MACRO setx\n    include "setx.inc"\n    ENDM\n    setx', '    LUA ALLPASS\n    sj.parse_line("x = 0")\n    ENDLUA', '    LUA ALLPASS\n    _pl("x = 0")\n    ENDLUA']) {
+			const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\nx = 1\n' + change + '\n    IF x == 0\n    call missing\n    ENDIF', 'setx.inc': 'x = 0'});
+			assert.deepEqual(p.getReportableUnresolved().map(r => r.written), ['missing'], change);
+		}
+	});
+});
