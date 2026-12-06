@@ -46,10 +46,10 @@ export class DefinitionProvider implements vscode.DefinitionProvider {
             for (const root of occurrence.roots) {
                 const roots = [root];
                 for (const key of symbolKeys(project, occurrence, position.character, roots)) {
-                    for (const def of project.getDefinitions(key, roots)) {
+                    for (const def of project.getDefinitionsOrOthers(key, roots)) {
                         locations.push(toLocation(def));
                         if (def.derivedFrom)
-                            locations.push(...project.getDefinitions(def.derivedFrom, roots).map(toLocation));
+                            locations.push(...project.getDefinitionsOrOthers(def.derivedFrom, roots).map(toLocation));
                     }
                 }
             }
