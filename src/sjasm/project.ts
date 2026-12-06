@@ -382,6 +382,26 @@ function replaceNames(name: string, valueOf: (name: string) => string | undefine
 }
 
 
+/** True if the text leaves a string open: a quote without its closing one ('it''s' and "a\"b" are closed). */
+function opensString(text: string): boolean {
+	let quote = '';
+	for (let i = 0; i < text.length; i++) {
+		const c = text[i];
+		if (quote) {
+			if (c === '\\' && quote === '"')
+				i++;
+			else if (c === quote)
+				quote = '';
+		}
+		else if (c === '"' || c === "'")
+			quote = c;
+		else if (c === ';')
+			break;
+	}
+	return quote !== '';
+}
+
+
 export class Project {
 	protected options: ProjectOptions;
 	protected files = new Map<string, FileEntry>();
@@ -1802,6 +1822,9 @@ export class Project {
 				continue;
 			if (state.defines.has(t.text)) {
 				this.addResolvedRef(state, 'D:' + t.text, t.text, file, line, t.start, t.end);
+				// A text that opens a string (DEFINE QUOTE "): what follows is in the string
+				if (opensString(state.defineValues.get(t.text) ?? ''))
+					break;
 				continue;
 			}
 			// A define in a sub-word of the name: the name sjasmplus looks for
