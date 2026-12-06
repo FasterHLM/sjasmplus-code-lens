@@ -21,6 +21,8 @@
 - Formatting: a directive is never moved to column 0, where sjasmplus would take it for a label (it happened with `format.instructionColumn` left of the column the file uses). The commas of directives with a file name stay as written: a file name without quotes ends at whitespace or a comma, so `SAVETAP tape , CODE` with a define `tape` of `out.tap` stopped assembling with `format.commaSpace`.
 - Rename refuses a new name that would change the program: a name that a reference would find elsewhere (a global label renamed to a name its module has), a name that exists already, and a register, condition or operator name (`ld hl,val` would become `ld hl,hl`).
 - Go to definition and hover of a name that its program does not define (a variant whose `INCLUDE` is commented out, a file that no program includes) lead to the definitions of the other programs again, as before 0.1.11. A name that the program defines still leads only there.
+- `OPT --dirbol` in a source is followed like the setting `dirbol`: directives at the beginning of a line are directives, also a define of a directive there (`READ <file>` with `DEFINE READ INCLUDE`). The SymbOS example of sjasmplus had 8 false "Label not found".
+- A define whose text opens a string (`DEFINE QUOTE "`, then `DISPLAY QUOTE _ __FILE__ contains ..."`): the rest of the line is in the string, its words are not reported as labels.
 
 ## 0.1.11
 - Go to Definition (F12 or Ctrl+click) follows the current program and its `INCLUDE` files. A label in `intro.asm` can now have the same name as one in `intro_198.asm` without opening a list of definitions from both versions. From a shared include, F12 shows the distinct targets reachable in the programs that include it.
