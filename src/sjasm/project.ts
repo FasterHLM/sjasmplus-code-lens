@@ -58,6 +58,11 @@ export interface SymbolRef {
 	inactive?: boolean;
 	/** May legitimately stay unresolved: macro arguments and bodies, IFDEF checks. */
 	soft?: boolean;
+	/**
+	 * Resolved only to a definition outside the program of the walk (another program, or a block that is
+	 * not assembled): the key leads to it, but for the assembler the label is not found.
+	 */
+	missing?: boolean;
 }
 
 
@@ -409,6 +414,8 @@ export class Project {
 	protected unresolvedAt = new Map<string, Map<number, SymbolRef>>();
 	/** Depth of DEFINEs used as the operator of a line (see processStatement), against a define naming itself. */
 	protected defineOpDepth = 0;
+	/** Roots whose walk could not see everything (an INCLUDE not found or in a macro, Lua that assembles lines). */
+	protected incompleteRoots = new Set<number>();
 
 	// Walk state shared by all roots
 	protected pending: PendingRef[] = [];
@@ -642,12 +649,6 @@ export class Project {
 	}
 
 
-	/** A root that is a program: what it does not define it does not have. */
-	protected isClosedProgram(root: number): boolean {
-		return this.programRoots.has(root);
-	}
-
-
 	/** References that could not be resolved. */
 	public getUnresolved(): SymbolRef[] {
 		this.update();
@@ -777,6 +778,7 @@ export class Project {
 		this.derived.clear();
 		this.rootKeys = [];
 		this.unresolved = [];
+		this.incompleteRoots.clear();
 		this.pending = [];
 		this.tempDefs = [];
 		this.tempRefs = [];
@@ -901,6 +903,12 @@ export class Project {
 	}
 
 
+	/** A root that is a program and whose walk saw all of its code: what it does not define it does not have. */
+	protected isClosedProgram(root: number): boolean {
+		return this.programRoots.has(root) && !this.incompleteRoots.has(root);
+	}
+
+
 	/** True inside a conditional block that is known not to be assembled. */
 	protected isInactive(state: WalkState): boolean {
 		return state.conditions.includes(false);
@@ -922,6 +930,7 @@ export class Project {
 	 */
 	protected unseenCode(state: WalkState) {
 		state.knownDefines = false;
+		this.incompleteRoots.add(state.root);
 		for (const key of state.variables)
 			state.constants.set(key, null);
 		for (const name of state.defines)
@@ -1757,7 +1766,7 @@ export class Project {
 			if (sub === name || !state.defines.has(sub) || state.macro?.params.has(sub))
 				return undefined;
 			const text = state.defineValues.get(sub);
-			if (text === undefined)
+			if (text === undefined || state.opaqueDefines.has(sub))
 				unknown = true;
 			return (text ?? '').trim();
 		}, false);
@@ -1816,32 +1825,32 @@ export class Project {
 
 	protected storeRef(ref: SymbolRef) {
 		const isNew = this.recordOccurrence(ref, false);
-		if (!ref.key) {
-			// The same place in another walk (a file included twice or by two programs):
-			// an unresolved reference is worth reporting if one of the walks reports it
-			const fk = fileKey(ref.file);
-			let byPos = this.unresolvedAt.get(fk);
-			if (!byPos)
-				this.unresolvedAt.set(fk, byPos = new Map());
-			const pos = ref.line * 65536 + ref.start;
-			const stored = byPos.get(pos);
-			if (!stored) {
-				byPos.set(pos, ref);
-				this.unresolved.push(ref);
-			}
-			else if (!this.isReportable(stored) && this.isReportable(ref)) {
-				stored.inactive = ref.inactive;
-				stored.soft = ref.soft;
-				stored.root = ref.root;
-			}
-			return;
+		if (ref.key && isNew) {
+			let list = this.refsByKey.get(ref.key);
+			if (!list)
+				this.refsByKey.set(ref.key, list = []);
+			list.push(ref);
 		}
-		if (!isNew)
+		// Not found by the assembler: unresolved, or found only outside the program.
+		// The same place in another walk (a file included twice or by two programs):
+		// it is worth reporting if one of the walks reports it.
+		if (ref.key && !ref.missing)
 			return;
-		let list = this.refsByKey.get(ref.key);
-		if (!list)
-			this.refsByKey.set(ref.key, list = []);
-		list.push(ref);
+		const fk = fileKey(ref.file);
+		let byPos = this.unresolvedAt.get(fk);
+		if (!byPos)
+			this.unresolvedAt.set(fk, byPos = new Map());
+		const pos = ref.line * 65536 + ref.start;
+		const stored = byPos.get(pos);
+		if (!stored) {
+			byPos.set(pos, ref);
+			this.unresolved.push(ref);
+		}
+		else if (!this.isReportable(stored) && this.isReportable(ref)) {
+			stored.inactive = ref.inactive;
+			stored.soft = ref.soft;
+			stored.root = ref.root;
+		}
 	}
 
 	/** Keep one editor occurrence, remembering every root in which it was seen. */
@@ -1885,10 +1894,13 @@ export class Project {
 			this.defsByKey.set(def.key, list = []);
 		// Same definition reached again (e.g. file included twice, macro replayed)
 		const existing = list.find(e => e.line === def.line && e.start === def.start && fileKey(e.file) === fileKey(def.file) && e.root === def.root);
+		// What the program has: a definition in a block that is not assembled does not count
+		// (a file walked twice may assemble it the second time)
+		if (!this.isInactive(state))
+			this.rootKeys[state.root]?.add(def.key);
 		if (existing)
 			return existing;
 		list.push(def);
-		this.rootKeys[state.root]?.add(def.key);
 		if (def.derivedFrom) {
 			let set = this.derived.get(def.derivedFrom);
 			if (!set)
@@ -1952,7 +1964,12 @@ export class Project {
 			// Prefer definitions of the same root, then any
 			const rootKeys = this.rootKeys[ref.root];
 			let key = candidates.find(c => rootKeys?.has(c));
-			key ??= candidates.find(c => this.defsByKey.has(c));
+			if (!key) {
+				key = candidates.find(c => this.defsByKey.has(c));
+				// A program that saw all its code does not have it: the label is elsewhere (or not assembled)
+				if (key?.startsWith('L:') && this.isClosedProgram(ref.root))
+					ref.missing = true;
+			}
 			ref.key = key;
 			this.storeRef(ref);
 		}

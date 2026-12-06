@@ -1510,3 +1510,36 @@ suite('sjasm project: defines in the sub-words of a name', () => {
 		assert.deepEqual(reported(p), ['4:game_start']);
 	});
 });
+
+
+suite('sjasm project: a label that the program does not have', () => {
+	const reported = (p: Project) => p.getReportableUnresolved().map(r => `${r.line}:${r.written}`);
+	const H = '    DEVICE ZXSPECTRUM48\n';
+
+	test('a label only in a block that is not assembled is not found', () => {
+		const p = makeProject({'main.asm': H + '    IFDEF NOPE\nprint: ret\n    ENDIF\n    call print'});
+		assert.deepEqual(reported(p), ['4:print']);
+		assert.equal(refKey(p, 'main.asm', 4, 'print'), 'L:print');
+	});
+
+	test('a label only in another program is not found', () => {
+		const p = makeProject({'main.asm': H + '    call print', 'other.asm': H + 'print: ret'});
+		assert.deepEqual(reported(p), ['1:print']);
+	});
+
+	test('a fragment, or a program with code we cannot see, is not judged', () => {
+		// The fragment is included by a program we do not see
+		assert.deepEqual(reported(makeProject({'frag.asm': '    call print', 'other.asm': H + 'print: ret'})), []);
+		// An INCLUDE that is not found, in a macro, Lua that assembles lines
+		for (const unseen of ['    include "nothere.asm"', '    MACRO inc\n    include "lib.asm"\n    ENDM\n    inc', '    LUA ALLPASS\n    sj.parse_line("print: ret")\n    ENDLUA', '    LUA ALLPASS\n    _pl("print: ret")\n    ENDLUA'])
+			assert.deepEqual(reported(makeProject({'main.asm': H + unseen + '\n    call print', 'other.asm': H + 'print: ret', 'lib.asm': 'print: ret'})), [], unseen);
+	});
+
+	test('a file included twice in one program: assembled once is enough', () => {
+		const p = makeProject({
+			'main.asm': H + '    IFDEF NOPE\n    include "lib.asm"\n    ENDIF\n    include "lib.asm"\n    call fn',
+			'lib.asm': 'fn: ret'
+		});
+		assert.deepEqual(reported(p), []);
+	});
+});
