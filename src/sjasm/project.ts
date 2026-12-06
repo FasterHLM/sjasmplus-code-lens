@@ -306,6 +306,13 @@ const SUBSTITUTED_NAME = /^[A-Za-z_][\w.]*$/;
 export function substituteMacroArguments(name: string, args: Map<string, string>, wholeWordsOnly: boolean): string | undefined {
 	if (args.size === 0)
 		return undefined;
+	const result = replaceNames(name, sub => args.get(sub), wholeWordsOnly);
+	return result !== undefined && SUBSTITUTED_NAME.test(result) ? result : undefined;
+}
+
+
+/** The name with the names that have a value replaced, as in substituteMacroArguments; undefined if nothing changes. */
+function replaceNames(name: string, valueOf: (name: string) => string | undefined, wholeWordsOnly: boolean): string | undefined {
 	const runs = wholeWordsOnly ? [name] : name.match(/_+|[^_]+/g) ?? [];
 	let result = '';
 	let changed = false;
@@ -316,7 +323,7 @@ export function substituteMacroArguments(name: string, args: Map<string, string>
 		for (; j < runs.length && value === undefined; j++) {
 			sub += runs[j];
 			if (i === 0 || !sub.startsWith('_'))
-				value = args.get(sub);
+				value = valueOf(sub);
 		}
 		if (value === undefined) {
 			result += runs[i++];
@@ -326,9 +333,7 @@ export function substituteMacroArguments(name: string, args: Map<string, string>
 		changed = true;
 		i = j;
 	}
-	if (!changed)
-		return undefined;
-	return SUBSTITUTED_NAME.test(result) ? result : undefined;
+	return changed ? result : undefined;
 }
 
 
@@ -1018,6 +1023,10 @@ export class Project {
 			name = this.withModule(state, written);
 		}
 		else {
+			// Defines in the sub-words are put in ("PFX_start" with DEFINE PFX game is "game_start")
+			const substituted = state.macro ? undefined : this.substituteDefines(written, state);
+			if (substituted)
+				written = substituted;
 			name = this.withModule(state, written);
 			setsLast = {name: written, global: false};
 			plain = true;
@@ -1399,11 +1408,39 @@ export class Project {
 				this.addResolvedRef(state, 'D:' + t.text, t.text, file, line, t.start, t.end);
 				continue;
 			}
+			// A define in a sub-word of the name: the name sjasmplus looks for
+			const substituted = this.substituteDefines(t.text, state);
+			if (substituted === null)
+				continue;	// Not known, or not a name after the substitution (a number, an expression)
 			if (tested)
-				existNames.push(t.text);
-			this.addLabelRef(state, t, file, line, tested);
+				existNames.push(substituted ?? t.text);
+			this.addLabelRef(state, t, file, line, tested, substituted);
 		}
 		return existNames;
+	}
+
+
+	/**
+	 * The name after sjasmplus has put the text of defines into its sub-words delimited by
+	 * underscores, as it does unless --syntax=s (see substituteMacroArguments).
+	 * Undefined if no sub-word is a define; null if the text of one is not known or the
+	 * result is not a name.
+	 */
+	protected substituteDefines(name: string, state: WalkState): string | null | undefined {
+		if (state.wholeWordArgs || !name.includes('_'))
+			return undefined;
+		let unknown = false;
+		const result = replaceNames(name, sub => {
+			if (sub === name || !state.defines.has(sub) || state.macro?.params.has(sub))
+				return undefined;
+			const text = state.defineValues.get(sub);
+			if (text === undefined)
+				unknown = true;
+			return (text ?? '').trim();
+		}, false);
+		if (result === undefined)
+			return undefined;
+		return unknown || !SUBSTITUTED_NAME.test(result) ? null : result;
 	}
 
 
@@ -1431,11 +1468,12 @@ export class Project {
 	}
 
 
-	protected addLabelRef(state: WalkState, t: Token, file: string, line: number, soft = false) {
+	/** @param name The name looked for, if not the text (defines put into it, see substituteDefines). */
+	protected addLabelRef(state: WalkState, t: Token, file: string, line: number, soft = false, name = t.text) {
 		const ref = this.newRef(state, t.text, file, line, t.start, t.end);
 		if (soft)
 			ref.soft = true;
-		let candidates = this.labelCandidates(t.text, state);
+		let candidates = this.labelCandidates(name, state);
 		if (state.macro && t.text.startsWith('.'))
 			candidates = ['ML:' + state.macro.info.def.name + '>' + t.text, ...candidates];
 		this.pending.push({ref, candidates});
