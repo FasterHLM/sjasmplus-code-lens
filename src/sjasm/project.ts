@@ -302,7 +302,7 @@ export function splitMacroArguments(line: string, operands: Token[]): string[] {
 
 
 /** The lookup order of a label reference (keys) in a module, after the label that local labels belong to. */
-function lookupKeys(written: string, module: string, localPrefix: string): string[] {
+export function lookupKeys(written: string, module: string, localPrefix: string): string[] {
 	if (written.startsWith('@'))
 		return ['L:' + written.substring(1)];
 	if (written.startsWith('.'))

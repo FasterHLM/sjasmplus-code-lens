@@ -541,3 +541,38 @@ suite('sjasmplus Code Lens in VS Code: comments in the hover', () => {
 		assert.ok((await hoverText('ld bc,lst_base', listing)).includes('Memory map'));
 	});
 });
+
+
+suite('Rename refuses a name that would change the program', () => {
+	const uri = vscode.Uri.file(path.join(fixture, 'renames.asm'));
+	let doc: vscode.TextDocument;
+
+	suiteSetup(async () => {
+		doc = await vscode.workspace.openTextDocument(uri);
+	});
+
+	const refusal = async (where: vscode.Position, newName: string) => {
+		try {
+			await vscode.commands.executeCommand('vscode.executeDocumentRenameProvider', uri, where, newName);
+		}
+		catch (e) {
+			return String(e);
+		}
+		return '';
+	};
+
+	test('a name that a module has: the call in the module would go there', async () => {
+		const text = await refusal(pos(doc, 'rn_print:'), 'rn_show');
+		assert.ok(text.includes('rn.rn_show'), text);
+	});
+
+	test('a register name', async () => {
+		const text = await refusal(pos(doc, 'rn_val:'), 'hl');
+		assert.ok(text.includes('register'), text);
+	});
+
+	test('a free name is renamed everywhere', async () => {
+		const edit: vscode.WorkspaceEdit = await vscode.commands.executeCommand('vscode.executeDocumentRenameProvider', uri, pos(doc, 'rn_print:'), 'rn_out');
+		assert.deepEqual(edit.get(uri).map(e => `${e.range.start.line}:${e.newText}`).sort(), ['1:rn_out', '4:rn_out']);
+	});
+});
