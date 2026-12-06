@@ -1472,3 +1472,24 @@ suite('sjasm project: labels that sjasmplus has without a definition', () => {
 		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
 	});
 });
+
+
+suite('sjasm project: a define as the operator of a line', () => {
+
+	test('the text of the define is the statement', () => {
+		const p = makeProject({
+			'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE READ INCLUDE\n    DEFINE CLEAR xor a\n    READ "lib.inc"\n    CLEAR\n    call libfn',
+			'lib.inc': 'libfn: ret'
+		});
+		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
+		assert.equal(refKey(p, 'main.asm', 5, 'libfn'), 'L:libfn');
+		// lib.inc is included, not a root of its own
+		assert.equal(p.getDefinitions('L:libfn').length, 1);
+		assert.equal(refKey(p, 'main.asm', 3, 'READ'), 'D:READ');
+	});
+
+	test('a define that names itself is not followed forever', () => {
+		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE LOOP LOOP\n    LOOP'});
+		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
+	});
+});

@@ -11,7 +11,7 @@
  */
 import * as path from 'path';
 import {EvalEnv, evaluateCondition, evaluateExpression} from './expression';
-import {Token, TokenKind} from './lexer';
+import {scanLine, Token, TokenKind} from './lexer';
 import {FileOperand, getFileOperand, LabelField, ParsedLine, ParsedText, parseText, Statement} from './parser';
 import {BINARY_DIRECTIVES, BRANCHES, CONDITIONS, DATA_DIRECTIVES, DEFL_DIRECTIVES, DIRECTIVES, EQU_DIRECTIVES, MNEMONICS, NON_EXPRESSION_DIRECTIVES, PREDEFINED, REGISTERS, SAVE_DIRECTIVES, SAVE_KEYWORDS, TRANSPARENT_DIRECTIVES, WORD_OPERATORS} from './keywords';
 import {editDistance, maxTypos} from './suggest';
@@ -402,6 +402,8 @@ export class Project {
 	protected unresolved: SymbolRef[] = [];
 	/** The unresolved references per file and position: one for all the walks of a place. */
 	protected unresolvedAt = new Map<string, Map<number, SymbolRef>>();
+	/** Depth of DEFINEs used as the operator of a line (see processStatement), against a define naming itself. */
+	protected defineOpDepth = 0;
 
 	// Walk state shared by all roots
 	protected pending: PendingRef[] = [];
@@ -780,6 +782,14 @@ export class Project {
 
 		this.collectDefinedNames();
 
+		// The operator of a statement, also when a DEFINE stands for it ("DEFINE READ INCLUDE")
+		const operator = (st: Statement) => {
+			if (DIRECTIVES.has(st.opLower) || MNEMONICS.has(st.opLower))
+				return st.opLower;
+			const text = this.defineValues.get(st.opText);
+			return text ? text.trim().split(/s+/)[0].toLowerCase() : st.opLower;
+		};
+
 		// Find the roots: member files not included by other member files
 		const included = new Set<string>();
 		const members = [...this.files.entries()].filter(([, e]) => e.member);
@@ -789,7 +799,7 @@ export class Project {
 			const parsed = this.getParsed(entry);
 			parsed.parsed.forEach((pl, i) => {
 				for (const st of pl.statements) {
-					if (st.opLower !== 'include')
+					if (operator(st) !== 'include')
 						continue;
 					const op = getFileOperand(parsed.lines[i], st, name => this.defineValues.get(name) ?? undefined);
 					const target = op && this.resolveInclude(entry.path, op.path, op.angle);
@@ -800,7 +810,7 @@ export class Project {
 		}
 
 		// Programs first: a file reached from a program and from a fragment keeps the program's view
-		const isProgram = (key: string) => this.getParsed(this.files.get(key)!).parsed.some(pl => pl.statements.some(st => PROGRAM_DIRECTIVES.has(st.opLower)));
+		const isProgram = (key: string) => this.getParsed(this.files.get(key)!).parsed.some(pl => pl.statements.some(st => PROGRAM_DIRECTIVES.has(operator(st))));
 		const roots = members.filter(([key]) => !included.has(key)).map(([key]) => ({key, program: isProgram(key)}));
 		roots.sort((a, b) => Number(b.program) - Number(a.program));
 		this.programRoots.clear();
@@ -1378,6 +1388,30 @@ export class Project {
 			state.loopDepth++;
 		else if (op === 'edup' || op === 'endr' || op === 'endw')
 			state.loopDepth = Math.max(0, state.loopDepth - 1);
+		// A DEFINE as the operator ("DEFINE READ INCLUDE" / "READ <file>"): sjasmplus puts its text in
+		if (st.op.kind === TokenKind.Ident && !st.inhibit && !this.macros.has(st.opText) && state.defines.has(st.opText)
+			&& !DIRECTIVES.has(op) && !MNEMONICS.has(op)) {
+			this.addResolvedRef(state, 'D:' + st.opText, st.opText, file, line, st.op.start, st.op.end);
+			const text = state.defineValues.get(st.opText);
+			const tokens = text === undefined || state.opaqueDefines.has(st.opText) ? [] : scanLine(text).tokens;
+			// Not known (or not an operator): nothing to say about the line
+			if (tokens.length === 0 || tokens[0].kind !== TokenKind.Ident || this.defineOpDepth >= 8)
+				return;
+			// The words of the define count at the place of its name
+			const here = (t: Token): Token => ({...t, start: st.op!.start, end: st.op!.end});
+			const opText = tokens[0].text.replace(/^@/, '');
+			const replaced: Statement = {
+				op: here(tokens[0]), opText, opLower: opText.toLowerCase(), inhibit: tokens[0].text.startsWith('@'),
+				operands: [...tokens.slice(1).map(here), ...operands]
+			};
+			this.defineOpDepth++;
+			try {
+				this.processStatement(entry, lineText, replaced, label, line, state);
+			} finally {
+				this.defineOpDepth--;
+			}
+			return;
+		}
 
 		// Macro invocation
 		if (st.op.kind === TokenKind.Ident && !st.inhibit) {
