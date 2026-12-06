@@ -1461,6 +1461,9 @@ suite('sjasm project: quick fix candidates', () => {
 		// A fragment may be included by any program
 		const fragment = makeProject({'frag.asm': '    call prnt', 'other.asm': H + 'print: ret'});
 		assert.deepEqual(fragment.suggestLabels(filePath('frag.asm'), 0, 'prnt'), ['print']);
+		// A label in a block that is not assembled is not one the program has
+		const inactive = makeProject({'main.asm': H + '    IFDEF NOPE\nprint: ret\n    ENDIF\n    call prnt'});
+		assert.deepEqual(inactive.suggestLabels(filePath('main.asm'), 4, 'prnt'), []);
 	});
 });
 
