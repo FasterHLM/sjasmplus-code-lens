@@ -559,8 +559,20 @@ export class Project {
 	 */
 	public getReportableUnresolved(): SymbolRef[] {
 		this.update();
+		return this.getUnresolved().filter(r => this.isReportable(r));
+	}
+
+
+	/** An unresolved reference worth reporting (see getReportableUnresolved). */
+	protected isReportable(ref: SymbolRef): boolean {
 		const programs = this.programRoots;
-		return this.getUnresolved().filter(r => !r.soft && !r.inactive && (programs.size === 0 || programs.has(r.root)));
+		return !ref.soft && !ref.inactive && (programs.size === 0 || programs.has(ref.root));
+	}
+
+
+	/** A root that is a program: what it does not define it does not have. */
+	protected isClosedProgram(root: number): boolean {
+		return this.programRoots.has(root);
 	}
 
 
@@ -605,14 +617,24 @@ export class Project {
 		if (written.startsWith('@') || written.length === 0)
 			return [];
 		const scope = this.scopeAt(file, line);
-		const resolve = (text: string) => lookupKeys(text, scope.module, scope.localPrefix).find(k => this.defsByKey.has(k));
+		// Only labels that every program reporting the reference has
+		const fk = fileKey(file);
+		let available: Set<string> | undefined;
+		for (const ref of this.unresolved) {
+			if (ref.line !== line || ref.written !== written || fileKey(ref.file) !== fk || !this.isReportable(ref) || !this.isClosedProgram(ref.root))
+				continue;
+			const keys = this.rootKeys[ref.root] ?? new Set<string>();
+			available = available ? new Set([...available].filter(k => keys.has(k))) : keys;
+		}
+		const has = (key: string) => available ? available.has(key) : this.defsByKey.has(key);
+		const resolve = (text: string) => lookupKeys(text, scope.module, scope.localPrefix).find(has);
 		const lower = written.toLowerCase();
 		const typos = maxTypos(written.length);
 		const exact: {text: string, rank: string}[] = [];
 		const similar: {text: string, rank: string, distance: number}[] = [];
 		const seen = new Set<string>();
 		for (const def of this.getAllDefinitions()) {
-			if (!def.key.startsWith('L:') || !LABEL_KINDS.has(def.kind) || seen.has(def.key))
+			if (!def.key.startsWith('L:') || !LABEL_KINDS.has(def.kind) || seen.has(def.key) || !has(def.key))
 				continue;
 			seen.add(def.key);
 			const full = def.name;

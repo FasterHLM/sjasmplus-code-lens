@@ -923,3 +923,18 @@ suite('sjasm project', () => {
 		assert.equal(p.getReferences('L:lbl').length, 0);
 	});
 });
+
+
+suite('sjasm project: quick fix candidates', () => {
+
+	test('only labels of the program that reports the reference', () => {
+		const H = '    DEVICE ZXSPECTRUM48\n';
+		const other = makeProject({'main.asm': H + '    call prnt', 'other.asm': H + 'print: ret'});
+		assert.deepEqual(other.suggestLabels(filePath('main.asm'), 1, 'prnt'), []);
+		const own = makeProject({'main.asm': H + 'print: ret\n    call prnt', 'other.asm': H + 'prinx: ret'});
+		assert.deepEqual(own.suggestLabels(filePath('main.asm'), 2, 'prnt'), ['print']);
+		// A fragment may be included by any program
+		const fragment = makeProject({'frag.asm': '    call prnt', 'other.asm': H + 'print: ret'});
+		assert.deepEqual(fragment.suggestLabels(filePath('frag.asm'), 0, 'prnt'), ['print']);
+	});
+});
