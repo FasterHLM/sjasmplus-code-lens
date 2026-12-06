@@ -848,3 +848,31 @@ suite('sjasm project', () => {
 		assert.equal(p.getReferences('L:lbl').length, 0);
 	});
 });
+
+
+suite('sjasm project: a define as the operator of a line', () => {
+
+	test('the text of the define is the statement', () => {
+		const p = makeProject({
+			'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE READ INCLUDE\n    DEFINE CLEAR xor a\n    READ "lib.inc"\n    CLEAR\n    call libfn',
+			'lib.inc': 'libfn: ret'
+		});
+		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
+		assert.equal(refKey(p, 'main.asm', 5, 'libfn'), 'L:libfn');
+		// lib.inc is included, not a root of its own
+		assert.equal(p.getDefinitions('L:libfn').length, 1);
+		assert.equal(refKey(p, 'main.asm', 3, 'READ'), 'D:READ');
+	});
+
+	test('a define of a save directive makes the file a program', () => {
+		// Without the define the file is a fragment and its labels are not reported
+		// (with another program in the project: with none, every file counts)
+		const p = makeProject({'main.asm': '    DEFINE sb savebin\n    sb "a.bin", 0, 1\n    call missing', 'other.asm': '    DEVICE ZXSPECTRUM48'});
+		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), ['missing']);
+	});
+
+	test('a define that names itself is not followed forever', () => {
+		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE LOOP LOOP\n    LOOP'});
+		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
+	});
+});
