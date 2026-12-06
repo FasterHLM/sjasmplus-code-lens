@@ -1,13 +1,21 @@
 import * as vscode from 'vscode';
 import {Config} from './config';
 import {ProjectManager} from './projectmanager';
-import {Occurrence, Project} from './sjasm/project';
+import {CONDITIONS, REGISTERS, WORD_OPERATORS} from './sjasm/keywords';
+import {lookupKeys, Occurrence, Project} from './sjasm/project';
 import {keyName, keysAt, segments} from './symbols';
 
 
 
 /** Valid new names: no dots (these separate modules and local labels), no leading digit. */
 const regexNewName = /^[A-Za-z_][\w!?#@]*$/;
+
+
+/** True for names that sjasmplus reads as something else in an operand: a register ("ld hl,hl"), a condition, an operator. */
+function isReservedName(name: string): boolean {
+    const lower = name.toLowerCase();
+    return REGISTERS.has(lower) || CONDITIONS.has(lower) || WORD_OPERATORS.has(lower);
+}
 
 
 /**
@@ -42,9 +50,13 @@ export class RenameProvider implements vscode.RenameProvider {
     public async provideRenameEdits(document: vscode.TextDocument, position: vscode.Position, newName: string, _token: vscode.CancellationToken): Promise<vscode.WorkspaceEdit | undefined> {
         if (!regexNewName.test(newName))
             throw new Error(`'${newName}' is not a valid name. Use letters, digits and '_' (no dots).`);
+        if (isReservedName(newName))
+            throw new Error(`'${newName}' is a register, condition or operator name: in an operand it would not be the label.`);
         const target = await this.getTarget(document, position);
         if (!target)
             throw new Error('Nothing to rename here.');
+        const oldName = keyName(target.key).split('.').pop()!;
+        const rebinding = this.labelRebinding(target.project, target.key, newName);
 
         const wsEdit = new vscode.WorkspaceEdit();
         const done = new Set<string>();
@@ -56,6 +68,14 @@ export class RenameProvider implements vscode.RenameProvider {
             if (done.has(id))
                 continue;
             done.add(id);
+            // The text replaced must be the name: a name built by a define ("PFX_start") is not written here
+            const from = edit.start - occ.start, to = edit.end - occ.start;
+            const replaced = occ.written.substring(from, to);
+            if (replaced !== oldName)
+                throw new Error(`'${occ.written}' (${occ.file}:${occ.line + 1}) is not written with the name '${oldName}' (a define is put into it): rename by hand.`);
+            const conflict = rebinding?.(occ, occ.written.substring(0, from) + newName + occ.written.substring(to));
+            if (conflict)
+                throw new Error(conflict);
             wsEdit.replace(vscode.Uri.file(occ.file), new vscode.Range(edit.line, edit.start, edit.line, edit.end), newName);
         }
         return wsEdit;
@@ -86,6 +106,40 @@ export class RenameProvider implements vscode.RenameProvider {
             return {project, key, occurrence};
         }
         return undefined;
+    }
+
+
+    /**
+     * For a label: a check that a reference, written with the new name, still leads to the renamed label
+     * (and not to another label of that name, e.g. one of the module the reference is in). It returns
+     * the error message, or undefined. Undefined for other symbols and if the new name is taken.
+     */
+    protected labelRebinding(project: Project, key: string, newName: string): ((occ: Occurrence, newWritten: string) => string | undefined) | undefined {
+        if (!key.startsWith('L:'))
+            return undefined;
+        const parts = keyName(key).split('.');
+        const newKey = 'L:' + [...parts.slice(0, -1), newName].join('.');
+        if (newKey === key)
+            return undefined;
+        const exists = (k: string) => project.getDefinitions(k).length > 0;
+        if (exists(newKey))
+            throw new Error(`'${keyName(newKey)}' already exists.`);
+        // The label and the names below it (local labels, fields) get the new name
+        const below = (k: string, base: string) => k === base || k.startsWith(base + '.');
+        const renamed = (k: string) => below(k, key) ? newKey + k.substring(key.length) : k;
+        const existsAfter = (k: string) => below(k, newKey) ? exists(key + k.substring(newKey.length)) : !below(k, key) && exists(k);
+        return (occ, newWritten) => {
+            if (occ.isDef || !occ.key || !below(occ.key, key))
+                return undefined;
+            const scope = project.scopeAt(occ.file, occ.line);
+            // Only references that resolve by the lookup of sjasmplus (not e.g. struct instance fields)
+            if (lookupKeys(occ.written, scope.module, scope.localPrefix).find(exists) !== occ.key)
+                return undefined;
+            const after = lookupKeys(newWritten, scope.module, scope.localPrefix).find(existsAfter);
+            if (after === renamed(occ.key))
+                return undefined;
+            return `'${newWritten}' at ${occ.file}:${occ.line + 1} would be ${after ? `'${keyName(after)}'` : 'not found'}, not the renamed label.`;
+        };
     }
 
 

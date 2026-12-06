@@ -287,6 +287,18 @@ export function splitMacroArguments(line: string, operands: Token[]): string[] {
 }
 
 
+/** The lookup order of a label reference (keys) in a module, after the label that local labels belong to. */
+export function lookupKeys(written: string, module: string, localPrefix: string): string[] {
+	if (written.startsWith('@'))
+		return ['L:' + written.substring(1)];
+	if (written.startsWith('.'))
+		return ['L:' + localPrefix + written];
+	if (module)
+		return ['L:' + module + '.' + written, 'L:' + written];
+	return ['L:' + written];
+}
+
+
 /** What a label can look like after the substitution of a macro argument. */
 const SUBSTITUTED_NAME = /^[A-Za-z_][\w.]*$/;
 
@@ -1409,14 +1421,7 @@ export class Project {
 
 	/** The lookup order of a label reference (keys). */
 	protected labelCandidates(written: string, state: WalkState): string[] {
-		if (written.startsWith('@'))
-			return ['L:' + written.substring(1)];
-		if (written.startsWith('.'))
-			return ['L:' + this.localPrefix(state) + written];
-		const module = this.moduleName(state);
-		if (module)
-			return ['L:' + module + '.' + written, 'L:' + written];
-		return ['L:' + written];
+		return lookupKeys(written, this.moduleName(state), this.localPrefix(state));
 	}
 
 
