@@ -11,7 +11,7 @@
  */
 import * as path from 'path';
 import {scanLine, Token, TokenKind} from './lexer';
-import {FileOperand, getFileOperand, LabelField, ParsedLine, ParsedText, parseText, Statement} from './parser';
+import {FileOperand, getFileOperand, LabelField, ParsedLine, ParsedText, parseLine, parseText, Statement} from './parser';
 import {BINARY_DIRECTIVES, BRANCHES, CONDITIONS, DATA_DIRECTIVES, DEFL_DIRECTIVES, DIRECTIVES, EQU_DIRECTIVES, MNEMONICS, NON_EXPRESSION_DIRECTIVES, PREDEFINED, REGISTERS, SAVE_DIRECTIVES, SAVE_KEYWORDS, TRANSPARENT_DIRECTIVES, WORD_OPERATORS} from './keywords';
 
 
@@ -356,6 +356,8 @@ export class Project {
 	/** Roots that are programs (see PROGRAM_DIRECTIVES). */
 	protected programRoots = new Set<number>();
 	protected unresolved: SymbolRef[] = [];
+	/** OPT --dirbol in a source of the project (see analyze). */
+	protected sourceDirbol = false;
 	/** Depth of DEFINEs used as the operator of a line (see processStatement), against a define naming itself. */
 	protected defineOpDepth = 0;
 
@@ -594,8 +596,39 @@ export class Project {
 
 	// ---- Analysis ----------------------------------------------------------
 
+	/** Directives at the beginning of a line, like sjasmplus --dirbol: the setting, or OPT --dirbol in a source. */
+	protected get dirbol(): boolean {
+		return !!this.options.dirbol || this.sourceDirbol;
+	}
+
+
+	/**
+	 * With --dirbol, a define at the beginning of a line whose text starts with a directive is the
+	 * operator of the line ("READ <file>" with DEFINE READ INCLUDE), not a label: sjasmplus puts in
+	 * the text of the defines before it looks for the directive. The line parsed that way, or as it is.
+	 */
+	protected dirbolLine(text: string, pl: ParsedLine, valueOf: (name: string) => string | null | undefined): ParsedLine {
+		const label = pl.label;
+		if (!this.dirbol || !label || label.start !== 0 || text[label.end] === ':')
+			return pl;
+		const first = valueOf(label.text)?.trim().split(/\s+/)[0].toLowerCase();
+		if (!first || !DIRECTIVES.has(first))
+			return pl;
+		// Parsed one column to the right: the define is the operator. Then the columns are put back.
+		const parsed = parseLine(' ' + text, 0, 0, true).parsed;
+		const back = (tk: Token): Token => ({...tk, start: tk.start - 1, end: tk.end - 1});
+		return {
+			...parsed,
+			label: undefined,
+			labelFieldEnd: undefined,
+			commentStart: parsed.commentStart === undefined ? undefined : parsed.commentStart - 1,
+			statements: parsed.statements.map(st => ({...st, op: st.op && back(st.op), operands: st.operands.map(back)}))
+		};
+	}
+
+
 	protected getParsed(entry: FileEntry): ParsedText {
-		entry.parsed ??= parseText(entry.text, {listing: entry.listing, dirbol: this.options.dirbol});
+		entry.parsed ??= parseText(entry.text, {listing: entry.listing, dirbol: this.dirbol});
 		return entry.parsed;
 	}
 
@@ -618,6 +651,22 @@ export class Project {
 		this.seen.clear();
 		this.scopedFiles.clear();
 
+		// OPT --dirbol in a source: from there on sjasmplus takes directives at the beginning of a line.
+		// The files are parsed with it (also the lines before it, and the files of other programs).
+		const members = [...this.files.entries()].filter(([, e]) => e.member);
+		const optDirbol = members.some(([, e]) => {
+			if (e.listing)
+				return false;
+			const parsed = this.getParsed(e);
+			return parsed.parsed.some((pl, i) => pl.statements.some(st => st.opLower === 'opt')
+				&& /--dirbol\b/i.test(parsed.lines[i].substring(0, pl.commentStart)));
+		});
+		if (optDirbol !== this.sourceDirbol) {
+			this.sourceDirbol = optDirbol;
+			for (const entry of this.files.values())
+				entry.parsed = undefined;
+		}
+
 		this.collectDefinedNames();
 
 		// The operator of a statement, also when a DEFINE stands for it ("DEFINE READ INCLUDE")
@@ -630,13 +679,13 @@ export class Project {
 
 		// Find the roots: member files not included by other member files
 		const included = new Set<string>();
-		const members = [...this.files.entries()].filter(([, e]) => e.member);
+		const valueOf = (name: string) => this.defineValues.get(name);
 		for (const [key, entry] of members) {
 			if (entry.listing)
 				continue;
 			const parsed = this.getParsed(entry);
 			parsed.parsed.forEach((pl, i) => {
-				for (const st of pl.statements) {
+				for (const st of this.dirbolLine(parsed.lines[i], pl, valueOf).statements) {
 					if (operator(st) !== 'include')
 						continue;
 					const op = getFileOperand(parsed.lines[i], st, name => this.defineValues.get(name) ?? undefined);
@@ -648,7 +697,10 @@ export class Project {
 		}
 
 		// Programs first: a file reached from a program and from a fragment keeps the program's view
-		const isProgram = (key: string) => this.getParsed(this.files.get(key)!).parsed.some(pl => pl.statements.some(st => PROGRAM_DIRECTIVES.has(operator(st))));
+		const isProgram = (key: string) => {
+			const parsed = this.getParsed(this.files.get(key)!);
+			return parsed.parsed.some((pl, i) => this.dirbolLine(parsed.lines[i], pl, valueOf).statements.some(st => PROGRAM_DIRECTIVES.has(operator(st))));
+		};
 		const roots = members.filter(([key]) => !included.has(key)).map(([key]) => ({key, program: isProgram(key)}));
 		roots.sort((a, b) => Number(b.program) - Number(a.program));
 		this.programRoots.clear();
@@ -760,8 +812,9 @@ export class Project {
 		const inactiveLines = new Set<number>();
 
 		const len = parsed.parsed.length;
+		const valueOf = (name: string) => state.defines.has(name) ? state.defineValues.get(name) : undefined;
 		for (let i = 0; i < len; i++) {
-			const pl = parsed.parsed[i];
+			const pl = this.dirbolLine(parsed.lines[i], parsed.parsed[i], valueOf);
 			if (pl.lua) {
 				this.processLuaLine(entry, parsed.lines[i], i, state);
 				continue;

@@ -876,3 +876,30 @@ suite('sjasm project: a define as the operator of a line', () => {
 		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
 	});
 });
+
+
+suite('sjasm project: OPT --dirbol in a source', () => {
+	const source = [
+		'    DEVICE ZXSPECTRUM48',
+		'    DEFINE READ INCLUDE',
+		'    DEFINE write OUTPUT',
+		'    OPT --syntax=abfw --dirbol',
+		'org #8000',				// 4: a directive, not a label
+		'write "a.bin"',			// 5: a define of a directive, not a label
+		'READ "lib.inc"',			// 6
+		'    call libfn'
+	];
+
+	test('directives and defines of directives at the beginning of a line', () => {
+		const p = makeProject({'main.asm': source.join('\n'), 'lib.inc': 'libfn: ret'});
+		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
+		assert.deepEqual(p.getAllDefinitions().filter(d => d.kind !== 'define').map(d => d.name), ['libfn']);
+		assert.equal(refKey(p, 'main.asm', 7, 'libfn'), 'L:libfn');
+		assert.equal(refKey(p, 'main.asm', 6, 'READ'), 'D:READ');
+	});
+
+	test('without it they are labels', () => {
+		const p = makeProject({'main.asm': source.filter((_, i) => i !== 3).join('\n'), 'lib.inc': 'libfn: ret'});
+		assert.deepEqual(p.getAllDefinitions().filter(d => d.kind !== 'define').map(d => d.name).sort(), ['READ', 'libfn', 'org', 'write'].sort());
+	});
+});
