@@ -1493,3 +1493,20 @@ suite('sjasm project: a define as the operator of a line', () => {
 		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
 	});
 });
+
+
+suite('sjasm project: defines in the sub-words of a name', () => {
+	const reported = (p: Project) => p.getReportableUnresolved().map(r => `${r.line}:${r.written}`);
+
+	test('a define between underscores is put in, as sjasmplus does', () => {
+		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE PFX game\n    DEFINE N 5\n    DEFINE M 6\nPFX_start: nop\n    jp game_start\n    ld a,N_M\n    jp PFX_start'});
+		assert.deepEqual(reported(p), []);
+		assert.equal(refKey(p, 'main.asm', 5, 'game_start'), 'L:game_start');
+		assert.equal(refKey(p, 'main.asm', 7, 'PFX_start'), 'L:game_start');
+	});
+
+	test('--syntax=s: whole words only', () => {
+		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    OPT --syntax=s\n    DEFINE PFX game\nPFX_start: nop\n    jp game_start'});
+		assert.deepEqual(reported(p), ['4:game_start']);
+	});
+});
