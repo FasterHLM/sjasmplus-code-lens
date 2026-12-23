@@ -163,6 +163,8 @@ interface WalkState {
 	defines: Set<string>;
 	/** Values of the DEFINEs seen so far. */
 	defineValues: Map<string, string>;
+	/** The index variables of DUP: they are in 'defines', but sjasmplus puts them into no name ("tile_i" stays). */
+	loopVariables: Set<string>;
 	/**
 	 * Set while replaying a macro body. 'args' are the arguments of the
 	 * invocation by parameter name (only the ones that were given).
@@ -702,6 +704,7 @@ export class Project {
 			lastLabel: {name: '_', global: false},
 			defines: new Set(this.options.defines ?? []),
 			defineValues: new Map(),
+			loopVariables: new Set(),
 			wholeWordArgs: false,
 			wholeWordArgsStack: [],
 			softExist: [],
@@ -978,7 +981,7 @@ export class Project {
 
 		// Struct field
 		if (state.struct) {
-			const bare = written.replace(/^[@.!]+/, '');
+			const bare = this.definedName(written.replace(/^[@.!]+/, ''), state);
 			const name = state.struct.def.name + '.' + bare;
 			const fieldDef = this.addDef(state, {key: 'L:' + name, name, kind: 'field', written, ...loc});
 			state.struct.fields.push({suffix: bare, origin: fieldDef.key});
@@ -1004,6 +1007,8 @@ export class Project {
 		else if (this.emitsAt(this.getParsed(entry), line, state) === 'data')
 			kind = 'data';
 
+		// Defines in the sub-words are put in ("PFX_start" with DEFINE PFX game is "game_start")
+		written = this.definedName(written, state);
 		let name: string;
 		let setsLast: LastLabel | undefined;
 		let plain = false;
@@ -1023,10 +1028,6 @@ export class Project {
 			name = this.withModule(state, written);
 		}
 		else {
-			// Defines in the sub-words are put in ("PFX_start" with DEFINE PFX game is "game_start")
-			const substituted = state.macro ? undefined : this.substituteDefines(written, state);
-			if (substituted)
-				written = substituted;
 			name = this.withModule(state, written);
 			setsLast = {name: written, global: false};
 			plain = true;
@@ -1063,7 +1064,7 @@ export class Project {
 
 	/** Finds a struct by name with the label lookup rules. */
 	protected findStruct(written: string, state: WalkState): {key: string, fields: StructField[]} | undefined {
-		for (const candidate of this.labelCandidates(written, state)) {
+		for (const candidate of this.labelCandidates(this.definedName(written, state), state)) {
 			const fields = this.structs.get(candidate);
 			if (fields)
 				return {key: candidate, fields};
@@ -1169,7 +1170,7 @@ export class Project {
 			case 'module': {
 				const nameToken = operands[0];
 				if (nameToken?.kind === TokenKind.Ident) {
-					state.modules.push(...nameToken.text.split('.'));
+					state.modules.push(...this.definedName(nameToken.text, state).split('.'));
 					const name = this.moduleName(state);
 					this.addDef(state, {key: 'M:' + name, name, kind: 'module', written: nameToken.text, file, line, start: nameToken.start, end: nameToken.end});
 				}
@@ -1184,7 +1185,7 @@ export class Project {
 			case 'struct': {
 				const nameToken = operands[0];
 				if (nameToken?.kind === TokenKind.Ident) {
-					let written = nameToken.text;
+					let written = this.definedName(nameToken.text, state);
 					let name: string;
 					if (written.startsWith('@')) {
 						written = written.substring(1);
@@ -1220,6 +1221,7 @@ export class Project {
 						this.addDef(state, {key: 'D:' + name, name, kind: 'define', written: name, file, line, start: nameToken.start, end: nameToken.end});
 					if (!this.isInactive(state)) {
 						state.defines.add(name);
+						state.loopVariables.delete(name);
 						if (op.startsWith('define'))
 							state.defineValues.set(name, defineValue(lineText, operands));
 					}
@@ -1315,8 +1317,10 @@ export class Project {
 				const comma = operands.findIndex(t => t.text === ',');
 				if (comma >= 0) {
 					const indexVar = operands[comma + 1];
-					if (indexVar?.kind === TokenKind.Ident)
+					if (indexVar?.kind === TokenKind.Ident && !state.defines.has(indexVar.text)) {
 						state.defines.add(indexVar.text);
+						state.loopVariables.add(indexVar.text);
+					}
 					this.collectRefs(operands.slice(0, comma), state, file, line, false, false);
 				}
 				else
@@ -1348,7 +1352,7 @@ export class Project {
 			if (struct)
 				this.addResolvedRef(state, struct.key, st.opText, file, line, st.op.start, st.op.end);
 			else
-				this.addLabelRef(state, st.op, file, line);
+				this.addNameRef(state, st.op, file, line);
 		}
 
 		// ASSERT expression[, message]: the message is free text
@@ -1408,13 +1412,9 @@ export class Project {
 				this.addResolvedRef(state, 'D:' + t.text, t.text, file, line, t.start, t.end);
 				continue;
 			}
-			// A define in a sub-word of the name: the name sjasmplus looks for
-			const substituted = this.substituteDefines(t.text, state);
-			if (substituted === null)
-				continue;	// Not known, or not a name after the substitution (a number, an expression)
 			if (tested)
-				existNames.push(substituted ?? t.text);
-			this.addLabelRef(state, t, file, line, tested, substituted);
+				existNames.push(t.text);
+			this.addNameRef(state, t, file, line, tested);
 		}
 		return existNames;
 	}
@@ -1423,15 +1423,18 @@ export class Project {
 	/**
 	 * The name after sjasmplus has put the text of defines into its sub-words delimited by
 	 * underscores, as it does unless --syntax=s (see substituteMacroArguments).
+	 * A prefix ("@", "!", "." or "@.") is not a part of the first sub-word.
 	 * Undefined if no sub-word is a define; null if the text of one is not known or the
 	 * result is not a name.
 	 */
-	protected substituteDefines(name: string, state: WalkState): string | null | undefined {
-		if (state.wholeWordArgs || !name.includes('_'))
+	protected substituteDefines(written: string, state: WalkState): string | null | undefined {
+		if (state.wholeWordArgs || !written.includes('_'))
 			return undefined;
+		const prefix = /^(@\.|[@!.])?/.exec(written)![0];
+		const name = written.substring(prefix.length);
 		let unknown = false;
 		const result = replaceNames(name, sub => {
-			if (sub === name || !state.defines.has(sub) || state.macro?.params.has(sub))
+			if (sub === name || !state.defines.has(sub) || state.loopVariables.has(sub) || state.macro?.params.has(sub))
 				return undefined;
 			const text = state.defineValues.get(sub);
 			if (text === undefined)
@@ -1440,7 +1443,23 @@ export class Project {
 		}, false);
 		if (result === undefined)
 			return undefined;
-		return unknown || !SUBSTITUTED_NAME.test(result) ? null : result;
+		return unknown || !SUBSTITUTED_NAME.test(result) ? null : prefix + result;
+	}
+
+
+	/** The name that a definition gets: with the defines in its sub-words put in, as written if that is not known. */
+	protected definedName(written: string, state: WalkState): string {
+		return this.substituteDefines(written, state) ?? written;
+	}
+
+
+	/**
+	 * A reference to a label by the name sjasmplus looks for (see substituteDefines). If that is not known, or
+	 * not a name (a number, an expression), the reference is to the name as written, and is not reported.
+	 */
+	protected addNameRef(state: WalkState, t: Token, file: string, line: number, soft = false) {
+		const name = this.substituteDefines(t.text, state);
+		this.addLabelRef(state, t, file, line, soft || name === null, name ?? t.text);
 	}
 
 
