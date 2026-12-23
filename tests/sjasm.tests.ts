@@ -1598,6 +1598,45 @@ suite('sjasm project: a define as the operator of a line', () => {
 		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), ['missing']);
 	});
 
+	test('the operands in the text of the define', () => {
+		const reported = (main: string) => makeProject({
+			'main.asm': '    DEVICE ZXSPECTRUM48\n' + main, 'lib.inc': 'inlib: ret'
+		}).getReportableUnresolved().map(r => r.written);
+		assert.deepEqual(reported('    DEFINE LIB INCLUDE <lib.inc>\n    LIB\n    jp inlib'), []);
+		assert.deepEqual(reported('    DEFINE LIB INCLUDE "lib.inc"\n    LIB\n    jp inlib'), []);
+		// Arguments of a macro in the text, and the rest of the line after it
+		const macro = '    MACRO mk tag, other\ntag_exit: nop\nother_exit: nop\n    ENDM\n';
+		assert.deepEqual(reported(macro + '    DEFINE DO mk gb,\n    DO hl2\n    jp gb_exit\n    jp hl2_exit\n    jp tag_none'), ['tag_none']);
+		// A define that defines
+		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE SETF DEFINE FOO 0\n    SETF\n    IFDEF FOO\n    call missing\n    ENDIF'});
+		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), ['missing']);
+		// The file is included, not a root of its own
+		const included = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE LIB INCLUDE <lib.inc>\n    LIB', 'lib.inc': 'inlib: ret'});
+		assert.equal(included.getDefinitions('L:inlib').length, 1);
+		assert.deepEqual(included.occurrencesInFile(filePath('lib.inc')).map(o => o.roots), [[0]]);
+	});
+
+	test('places in the line: the operands where they are, the text of the define at its name', () => {
+		const p = makeProject({'main.asm': [
+			'    DEVICE ZXSPECTRUM48',					// 0
+			'func: ret',								// 1
+			'    DEFINE CALLX call func',				// 2
+			'    DEFINE LDHL ld hl,',					// 3
+			'    DEFINE AGAIN CALLX',					// 4
+			'    CALLX',								// 5
+			'here: LDHL func : LDHL here',				// 6
+			'    AGAIN'									// 7
+		].join('\n')});
+		const at = (line: number) => p.occurrencesInFile(filePath('main.asm')).filter(o => o.line === line && !o.isDef && o.key)
+			.map(o => `${o.start}-${o.end} ${o.key}${o.fromDefine ? ' from ' + o.fromDefine : ''}`).sort();
+		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);
+		assert.deepEqual(at(5), ['4-9 D:CALLX', '4-9 L:func from D:CALLX']);
+		assert.deepEqual(at(6), ['11-15 L:func', '18-22 D:LDHL', '23-27 L:here', '6-10 D:LDHL']);
+		assert.deepEqual(at(7), ['4-9 D:AGAIN', '4-9 D:CALLX from D:AGAIN', '4-9 L:func from D:CALLX']);
+		// The DEFINE has the name in its text
+		assert.ok(p.occurrencesInFile(filePath('main.asm')).filter(o => o.fromDefine).every(o => p.isInDefineText(o)));
+	});
+
 	test('a define that names itself is not followed forever', () => {
 		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE LOOP LOOP\n    LOOP'});
 		assert.deepEqual(p.getReportableUnresolved().map(r => r.written), []);

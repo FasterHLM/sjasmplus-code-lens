@@ -64,6 +64,12 @@ export class RenameProvider implements vscode.RenameProvider {
             const edit = this.editRange(occ, target.key, target.project);
             if (!edit)
                 continue;
+            // The name is in the text of a define: it changes there, not where the define is used
+            if (occ.fromDefine) {
+                if (!target.project.isInDefineText(occ))
+                    throw new Error(`'${keyName(occ.fromDefine)}' (${occ.file}:${occ.line + 1}) is a define with the name '${occ.written}' in its text, which means something else at the DEFINE: rename by hand.`);
+                continue;
+            }
             const id = `${occ.file}|${edit.line}|${edit.start}`;
             if (done.has(id))
                 continue;

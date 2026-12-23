@@ -13,7 +13,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {EvalEnv, evaluateCondition, evaluateExpression} from './expression';
 import {scanLine, Token, TokenKind} from './lexer';
-import {FileOperand, getFileOperand, LabelField, ParsedLine, ParsedText, parseLine, parseText, Statement} from './parser';
+import {FileOperand, getFileOperand, LabelField, makeStatement, ParsedLine, ParsedText, parseLine, parseText, Statement} from './parser';
 import {BINARY_DIRECTIVES, BRANCHES, CONDITIONS, DATA_DIRECTIVES, DEFL_DIRECTIVES, DIRECTIVES, EQU_DIRECTIVES, MNEMONICS, NON_EXPRESSION_DIRECTIVES, PREDEFINED, REGISTERS, SAVE_DIRECTIVES, SAVE_KEYWORDS, TRANSPARENT_DIRECTIVES, WORD_OPERATORS} from './keywords';
 import {editDistance, maxTypos} from './suggest';
 
@@ -40,6 +40,8 @@ export interface SymbolDef {
 	derivedFrom?: string;
 	/** Synthetic definitions (struct instance fields) have no own text in the source. */
 	synthetic?: boolean;
+	/** The name is in the text of this define (key), which stands at the place as the operator of the line. */
+	fromDefine?: string;
 	/** Index of the root file walk that produced this definition. */
 	root: number;
 }
@@ -64,6 +66,8 @@ export interface SymbolRef {
 	 * not assembled): the key leads to it, but for the assembler the label is not found.
 	 */
 	missing?: boolean;
+	/** The name is in the text of this define (key), which stands at the place as the operator of the line. */
+	fromDefine?: string;
 }
 
 
@@ -79,6 +83,8 @@ export interface Occurrence {
 	isDef: boolean;
 	/** Assembly roots in which this position has this symbol key. */
 	roots: number[];
+	/** The name is not written here: it is in the text of this define (key), whose name is here. */
+	fromDefine?: string;
 }
 
 
@@ -285,6 +291,39 @@ const MAX_INCLUDE_DEPTH = 20;
 function defineValue(line: string, operands: Token[]): string {
 	return operands.length > 1 ? line.substring(operands[1].start, operands[operands.length - 1].end) : '';
 }
+
+
+/** The operator of a statement replaced by the text of a define, and the line as it reads then. */
+interface ReplacedStatement {
+	statement: Statement;
+	lineText: string;
+	/** Where the define was in the line before, and the length of the text that is there now. */
+	start: number;
+	end: number;
+	length: number;
+}
+
+/** Puts the text of a define in place of the operator of a statement. Undefined if it does not start with a word. */
+function replaceOperator(lineText: string, st: Statement, value: string | null | undefined): ReplacedStatement | undefined {
+	const text = value?.trim();
+	if (!st.op || !text)
+		return undefined;
+	const {start, end} = st.op;
+	const tokens = scanLine(text).tokens;
+	const separator = tokens.findIndex(t => t.kind === TokenKind.Separator);
+	const words = separator >= 0 ? tokens.slice(0, separator) : tokens;
+	if (words.length === 0 || words[0].kind !== TokenKind.Ident)
+		return undefined;
+	const move = (list: Token[], by: number): Token[] => list.map(t => ({...t, start: t.start + by, end: t.end + by}));
+	return {
+		statement: makeStatement([...move(words, start), ...move(st.operands, text.length - (end - start))]),
+		lineText: lineText.substring(0, start) + text + lineText.substring(end),
+		start, end, length: text.length
+	};
+}
+
+/** A DEFINE that names itself is not followed forever. */
+const MAX_DEFINE_DEPTH = 8;
 const MAX_MACRO_DEPTH = 20;
 
 
@@ -457,10 +496,10 @@ export class Project {
 	protected unresolvedAt = new Map<string, Map<number, SymbolRef>>();
 	/** OPT --dirbol in a source of the project (see analyze). */
 	protected sourceDirbol = false;
-	/** Depth of DEFINEs used as the operator of a line (see processStatement), against a define naming itself. */
-	protected defineOpDepth = 0;
 	/** Roots whose walk could not see everything (an INCLUDE not found or in a macro, Lua that assembles lines). */
 	protected incompleteRoots = new Set<number>();
+	/** The DEFINEs that stand as the operator of the line that is processed (see processStatement), the outer first. */
+	protected replacements: (ReplacedStatement & {key: string})[] = [];
 
 	// Walk state shared by all roots
 	protected pending: PendingRef[] = [];
@@ -644,6 +683,17 @@ export class Project {
 		this.update();
 		const occurrence = this.occurrences.get(fileKey(def.file))?.get(occurrenceId(def, true));
 		return occurrence ? this.getReferences(def.key, occurrence.roots) : [];
+	}
+
+
+	/**
+	 * For an occurrence that is in the text of a define: true if the text of the DEFINE has the same symbol
+	 * (it may resolve to another one there, or to none), so that a change of the text changes this place, too.
+	 */
+	public isInDefineText(occurrence: Occurrence): boolean {
+		return this.getDefinitions(occurrence.fromDefine ?? '').some(def =>
+			[...this.occurrences.get(fileKey(def.file))?.values() ?? []].some(o =>
+				o.line === def.line && !o.fromDefine && o.key === occurrence.key && o.written === occurrence.written));
 	}
 
 
@@ -915,12 +965,19 @@ export class Project {
 
 		this.collectDefinedNames();
 
-		// The operator of a statement, also when a DEFINE stands for it ("DEFINE READ INCLUDE")
-		const operator = (st: Statement) => {
-			if (DIRECTIVES.has(st.opLower) || MNEMONICS.has(st.opLower))
-				return st.opLower;
-			const text = this.defineValues.get(st.opText);
-			return text ? text.trim().split(/\s+/)[0].toLowerCase() : st.opLower;
+		// A statement and its line, also when a DEFINE stands for the operator ("DEFINE READ INCLUDE")
+		const replaced = (lineText: string, statement: Statement) => {
+			let result = {lineText, statement};
+			for (let depth = 0; depth < MAX_DEFINE_DEPTH; depth++) {
+				const st = result.statement;
+				if (DIRECTIVES.has(st.opLower) || MNEMONICS.has(st.opLower) || !this.defineValues.has(st.opText))
+					break;
+				const next = replaceOperator(result.lineText, st, this.defineValues.get(st.opText));
+				if (!next)
+					break;
+				result = next;
+			}
+			return result;
 		};
 
 		// Find the roots: member files not included by other member files
@@ -931,10 +988,11 @@ export class Project {
 				continue;
 			const parsed = this.getParsed(entry);
 			parsed.parsed.forEach((pl, i) => {
-				for (const st of this.dirbolLine(parsed.lines[i], pl, valueOf).statements) {
-					if (operator(st) !== 'include')
+				for (const written of this.dirbolLine(parsed.lines[i], pl, valueOf).statements) {
+					const {lineText, statement: st} = replaced(parsed.lines[i], written);
+					if (st.opLower !== 'include')
 						continue;
-					const op = getFileOperand(parsed.lines[i], st, name => this.defineValues.get(name) ?? undefined);
+					const op = getFileOperand(lineText, st, name => this.defineValues.get(name) ?? undefined);
 					const target = op && this.resolveInclude(entry.path, op.path, op.angle);
 					if (target && target !== key)
 						included.add(target);
@@ -945,7 +1003,8 @@ export class Project {
 		// Programs first: a file reached from a program and from a fragment keeps the program's view
 		const isProgram = (key: string) => {
 			const parsed = this.getParsed(this.files.get(key)!);
-			return parsed.parsed.some((pl, i) => this.dirbolLine(parsed.lines[i], pl, valueOf).statements.some(st => PROGRAM_DIRECTIVES.has(operator(st))));
+			return parsed.parsed.some((pl, i) => this.dirbolLine(parsed.lines[i], pl, valueOf).statements.some(st =>
+				PROGRAM_DIRECTIVES.has(replaced(parsed.lines[i], st).statement.opLower)));
 		};
 		const roots = members.filter(([key]) => !included.has(key)).map(([key]) => ({key, program: isProgram(key)}));
 		roots.sort((a, b) => Number(b.program) - Number(a.program));
@@ -1609,23 +1668,16 @@ export class Project {
 		if (st.op.kind === TokenKind.Ident && !st.inhibit && !this.macros.has(st.opText) && state.defines.has(st.opText)
 			&& !DIRECTIVES.has(op) && !MNEMONICS.has(op)) {
 			this.addResolvedRef(state, 'D:' + st.opText, st.opText, file, line, st.op.start, st.op.end);
-			const text = state.defineValues.get(st.opText);
-			const tokens = text === undefined || state.opaqueDefines.has(st.opText) ? [] : scanLine(text).tokens;
+			const replaced = state.opaqueDefines.has(st.opText) ? undefined : replaceOperator(lineText, st, state.defineValues.get(st.opText));
 			// Not known (or not an operator): nothing to say about the line
-			if (tokens.length === 0 || tokens[0].kind !== TokenKind.Ident || this.defineOpDepth >= 8)
+			if (!replaced || this.replacements.length >= MAX_DEFINE_DEPTH)
 				return;
-			// The words of the define count at the place of its name
-			const here = (t: Token): Token => ({...t, start: st.op!.start, end: st.op!.end});
-			const opText = tokens[0].text.replace(/^@/, '');
-			const replaced: Statement = {
-				op: here(tokens[0]), opText, opLower: opText.toLowerCase(), inhibit: tokens[0].text.startsWith('@'),
-				operands: [...tokens.slice(1).map(here), ...operands]
-			};
-			this.defineOpDepth++;
+			// The line as it reads after the replacement; placed() leads back to the columns of the source
+			this.replacements.push({...replaced, key: 'D:' + st.opText});
 			try {
-				this.processStatement(entry, lineText, replaced, label, line, state);
+				this.processStatement(entry, replaced.lineText, replaced.statement, label, line, state);
 			} finally {
-				this.defineOpDepth--;
+				this.replacements.pop();
 			}
 			return;
 		}
@@ -1641,7 +1693,7 @@ export class Project {
 				state.softRefs = false;
 				// A listing contains the expanded lines already
 				if (!entry.listing)
-					this.replayMacro(macro, state, this.macroArguments(macro, lineText, operands, state));
+					this.inOtherLines(() => this.replayMacro(macro, state, this.macroArguments(macro, lineText, operands, state)));
 				return;
 			}
 		}
@@ -1827,9 +1879,10 @@ export class Project {
 				if (operand.define)
 					this.addPendingDefineRef(state, operand.define, file, line);
 				const target = this.resolveInclude(entry.path, operand.path, operand.angle);
-				this.addInclude(fileKey(entry.path), {line, start: operand.start, end: operand.end, target: target && this.files.get(target)?.path});
+				const {start, end} = this.placed(operand.start, operand.end);
+				this.addInclude(fileKey(entry.path), {line, start, end, target: target && this.files.get(target)?.path});
 				if (target && !state.macro)
-					this.walkFile(target, state);
+					this.inOtherLines(() => this.walkFile(target, state));
 				else if (!this.isInactive(state))
 					this.unseenCode(state);	// Not found, or included by each expansion of a macro: not walked
 				return;
@@ -2011,9 +2064,44 @@ export class Project {
 	}
 
 
+	/**
+	 * The place in the source of something in the line that is processed: DEFINEs that stand as its operator
+	 * are replaced by their text there. What is in such a text is placed at the name of the define.
+	 */
+	protected placed(start: number, end: number): {start: number, end: number, fromDefine?: string} {
+		let fromDefine: string | undefined;
+		for (let i = this.replacements.length - 1; i >= 0; i--) {
+			const r = this.replacements[i];
+			const longer = r.length - (r.end - r.start);
+			if (start >= r.start + r.length) {
+				start -= longer;
+				end -= longer;
+			}
+			else if (end > r.start) {
+				start = r.start;
+				end = r.end;
+				fromDefine ??= r.key;
+			}
+		}
+		return fromDefine ? {start, end, fromDefine} : {start, end};
+	}
+
+
+	/** Walks other lines than the one that is processed (a macro body, an included file). */
+	protected inOtherLines(walk: () => void) {
+		const outer = this.replacements;
+		this.replacements = [];
+		try {
+			walk();
+		} finally {
+			this.replacements = outer;
+		}
+	}
+
+
 	/** A new reference with the flags of the current state. */
 	protected newRef(state: WalkState, written: string, file: string, line: number, start: number, end: number, key?: string): SymbolRef {
-		const ref: SymbolRef = {key, written, file, line, start, end, root: state.root};
+		const ref: SymbolRef = {key, written, file, line, ...this.placed(start, end), root: state.root};
 		if (this.isInactive(state))
 			ref.inactive = true;
 		if (state.softRefs || state.macro || state.softExist.some(e => e.names.has(written)))
@@ -2097,7 +2185,9 @@ export class Project {
 			existing.roots.push(root);
 			return true;
 		}
-		const occurrence = {file, line, start, end, written, key, isDef, roots: [root]};
+		const occurrence: Occurrence = {file, line, start, end, written, key, isDef, roots: [root]};
+		if (item.fromDefine)
+			occurrence.fromDefine = item.fromDefine;
 		byPosition.set(id, occurrence);
 		return true;
 	}
@@ -2117,7 +2207,7 @@ export class Project {
 
 
 	protected addDef(state: WalkState, d: Omit<SymbolDef, 'module' | 'root'> & {module?: string}): SymbolDef {
-		const def: SymbolDef = {module: this.moduleName(state), root: state.root, ...d};
+		const def: SymbolDef = {module: this.moduleName(state), root: state.root, ...d, ...this.placed(d.start, d.end)};
 		let list = this.defsByKey.get(def.key);
 		if (!list)
 			this.defsByKey.set(def.key, list = []);
