@@ -1474,6 +1474,69 @@ suite('sjasm project: values that code we do not see may change', () => {
 			assert.deepEqual(p.getReportableUnresolved().map(r => r.written), ['missing'], change);
 		}
 	});
+
+	/** The lines after 'before' that are taken as not assembled: "IF x" with a block, x is 0 before. */
+	const dimmed = (before: string, name = 'x') => {
+		const text = '    DEVICE ZXSPECTRUM48\nx = 0\n    DEFINE d 0\n' + before + '\n    IF ' + name + '\n    nop\n    ENDIF';
+		return makeProject({'main.asm': text}).getInactiveLines(filePath('main.asm')).length;
+	};
+
+	test('a macro that changes a variable it gets as an argument', () => {
+		assert.equal(dimmed(''), 1);
+		assert.equal(dimmed('    MACRO bump name\nname = name+1\n    ENDM\n    bump x'), 0);
+		assert.equal(dimmed('    MACRO bump name\n@name = 1\n    ENDM\n    bump x'), 0);
+		assert.equal(dimmed('    MACRO bump name\n!name = 1\n    ENDM\n    bump x'), 0);
+		assert.equal(dimmed('    MACRO bump name\nname = 1\n    ENDM\n    bump @x'), 0);
+		assert.equal(dimmed('    MACRO inner n\nn = 1\n    ENDM\n    MACRO outer n\n    inner n\n    ENDM\n    outer x'), 0);
+		assert.equal(dimmed('gb_x = 0\n    MACRO bump tag\ntag_x = 1\n    ENDM\n    bump gb', 'gb_x'), 0);
+		// Another variable, or no parameter in the name: x is still known
+		assert.equal(dimmed('y = 0\n    MACRO bump name\nname = name+1\n    ENDM\n    bump y'), 1);
+		assert.equal(dimmed('    MACRO bump name\nother = name\n    ENDM\n    bump x'), 1);
+	});
+
+	test('Lua that changes a variable or a define', () => {
+		const lua = (code: string) => '    LUA ALLPASS\n' + code + '\n    ENDLUA';
+		assert.equal(dimmed(lua('sj.insert_label("x", 1, false, true)')), 0);
+		assert.equal(dimmed(lua('sj.insert_label("y", 1)')), 1);
+		// The name is not written there
+		assert.equal(dimmed(lua('local n = "x"\nsj.insert_label(n, 1, false, true)')), 0);
+		assert.equal(dimmed(lua('sj.insert_define(n, "1")'), 'd'), 0);
+		assert.equal(dimmed(lua('sj.insert_define("d" .. "", "1")'), 'd'), 0);
+		assert.equal(dimmed(lua('local set = sj.insert_define\nset("d", "1")'), 'd'), 0);
+		assert.equal(dimmed(lua('-- sj.insert_define(n, "1")'), 'd'), 1);
+		// In the body of a macro that is used, not of one that is not
+		const macro = (code: string) => '    MACRO m\n' + lua(code) + '\n    ENDM\n';
+		assert.equal(dimmed(macro('sj.insert_define("d", "1")') + '    m', 'd'), 0);
+		assert.equal(dimmed(macro('_pl("x = 1")') + '    m'), 0);
+		assert.equal(dimmed(macro('_pl("x = 1")')), 1);
+	});
+
+	test('Lua functions that change the program where they are called', () => {
+		const text = (call: string) => [
+			'    DEVICE ZXSPECTRUM48', '    LUA ALLPASS', 'function set(n) sj.insert_define(n, "1") end', '    ENDLUA',
+			'    DEFINE d 0', '    LUA ALLPASS', call, '    ENDLUA', '    IF d', '    nop', '    ENDIF'].join('\n');
+		assert.deepEqual(makeProject({'main.asm': text('set("d")')}).getInactiveLines(filePath('main.asm')), []);
+		assert.deepEqual(makeProject({'main.asm': text('print(math.floor(5))')}).getInactiveLines(filePath('main.asm')), [9]);
+		const included = text('set("d")').replace(/function.*/, '').replace('    LUA ALLPASS\n\n    ENDLUA', '    INCLUDELUA "f.lua"');
+		assert.deepEqual(makeProject({'main.asm': included}).getInactiveLines(filePath('main.asm')), []);
+	});
+
+	test('a label of the module hides a constant outside of it', () => {
+		const lines = (module: string, after = '') => makeProject({'main.asm':
+			'    DEVICE ZXSPECTRUM48\nx EQU 0\n    MODULE m\n' + module + '\n    IF x\n    nop\n    ENDIF\n' + after + '\n    ENDMODULE'}).getInactiveLines(filePath('main.asm'));
+		assert.deepEqual(lines(''), [5]);
+		assert.deepEqual(lines('x: nop'), []);
+		assert.deepEqual(lines('    STRUCT x\nf byte\n    ENDS'), []);
+		assert.deepEqual(lines('', 'x: nop'), []);
+		assert.deepEqual(lines('', 'x EQU 1'), []);
+		assert.deepEqual(lines('y: nop'), [5]);
+		// Another program that has such a label does not matter
+		const two = makeProject({
+			'a.asm': '    DEVICE ZXSPECTRUM48\nx EQU 0\n    MODULE m\n    IF x\n    nop\n    ENDIF\n    ENDMODULE',
+			'b.asm': '    DEVICE ZXSPECTRUM48\n    MODULE m\nx: nop\n    ENDMODULE'
+		});
+		assert.deepEqual(two.getInactiveLines(filePath('a.asm')), [4]);
+	});
 });
 
 
