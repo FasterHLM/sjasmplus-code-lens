@@ -47,7 +47,8 @@ export function keysAt(project: Project, filePath: string, position: vscode.Posi
 export function symbolKeys(project: Project, occ: Occurrence, character: number, roots: readonly number[]): string[] {
 	if (!occ.key)
 		return [];
-	if (occ.key.startsWith('L:')) {
+	// (The name of a define stands there, not the name with its parts)
+	if (occ.key.startsWith('L:') && !occ.fromDefine) {
 		const segs = segments(occ.written);
 		const col = character - occ.start;
 		const index = segs.findIndex(s => col >= s.offset && col <= s.offset + s.text.length);
