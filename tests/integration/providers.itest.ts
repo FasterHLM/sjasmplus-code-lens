@@ -158,6 +158,18 @@ suite('sjasmplus Code Lens in VS Code', () => {
 		assert.deepEqual(changes, ['main.asm:5:17-22=cls', 'main.asm:6:11-16=cls', 'util.asm:2:0-5=cls']);
 	});
 
+	test('rename of a label in the text of a define that is the operator of a line', async () => {
+		const uri = vscode.Uri.file(path.join(fixture, 'defineops.asm'));
+		const doc = await vscode.workspace.openTextDocument(uri);
+		const rename = (at: vscode.Position) => vscode.commands.executeCommand<vscode.WorkspaceEdit>('vscode.executeDocumentRenameProvider', uri, at, 'renamed_name');
+		const edit = await rename(pos(doc, 'op_func:'));
+		const changed = edit.entries().flatMap(([, edits]) => edits).map(e => `${e.range.start.line}:${doc.getText(e.range)}`).sort();
+		// The definition, the text of the DEFINE and the operand, not the line with the define
+		assert.deepEqual(changed, ['0:op_func', '1:op_func', '4:op_func']);
+		// The define means another label where it is used than at the DEFINE
+		await assert.rejects(async () => rename(pos(doc, 'op_inner:')), /rename by hand/);
+	});
+
 	test('diagnostics', async () => {
 		// Published after the project is loaded (debounced)
 		let diagnostics: vscode.Diagnostic[] = [];

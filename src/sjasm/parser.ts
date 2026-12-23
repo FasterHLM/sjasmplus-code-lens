@@ -116,7 +116,7 @@ export function parseLine(line: string, blockDepth = 0, baseCol = 0, dirbol = fa
 }
 
 
-function makeStatement(tokens: Token[]): Statement {
+export function makeStatement(tokens: Token[]): Statement {
 	let i = 0;
 	// Skip dot repeater ".4" or ".(expr)"
 	if (tokens[0].kind === TokenKind.Number && tokens[0].text.startsWith('.'))

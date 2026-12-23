@@ -53,7 +53,7 @@ export class SemanticTokensProvider implements vscode.DocumentSemanticTokensProv
 		let lastLine = -1;
 		let lastEnd = -1;
 		for (const occ of occurrences) {
-			if (!occ.key || occ.line >= document.lineCount)
+			if (!occ.key || occ.fromDefine || occ.line >= document.lineCount)
 				continue;
 			if (occ.line === lastLine && occ.start < lastEnd)
 				continue;	// Same position reached twice (e.g. different contexts)
