@@ -1615,6 +1615,76 @@ suite('sjasm project: defines in the sub-words of a name', () => {
 		assert.equal(refKey(p, 'main.asm', 7, 'PFX_start'), 'L:game_start');
 	});
 
+	test('every kind of definition gets the define, also with a prefix and in a macro', () => {
+		// As in the symbol table of sjasmplus 1.24.1
+		const p = makeProject({'main.asm': [
+			'    DEVICE ZXSPECTRUM48',			// 0
+			'    DEFINE x 5',					// 1
+			'    DEFINE PFX game',				// 2
+			'main:',							// 3
+			'.row_x: nop',						// 4
+			'    jp .row_x',					// 5
+			'    jp main.row_x',				// 6
+			'    jp main.row_5',				// 7
+			'@glob_x: nop',						// 8
+			'    jp @glob_x',					// 9
+			'    jp glob_5',					// 10
+			'!keep_x: nop',						// 11
+			'    jp keep_5',					// 12
+			'    MACRO mk',						// 13
+			'PFX_loop: nop',					// 14
+			'    jp PFX_loop',					// 15
+			'    ENDM',							// 16
+			'    mk',							// 17
+			'    jp PFX_loop',					// 18
+			'    jp game_loop',					// 19
+			'    STRUCT PFX_s',					// 20
+			'f_x byte',							// 21
+			'    ENDS',							// 22
+			'v PFX_s',							// 23
+			'    ld a,(v.f_x)',					// 24
+			'    ld a,PFX_s',					// 25
+			'    PFX_s',						// 26
+			'    MODULE m_x',					// 27
+			'in_x: nop',						// 28
+			'    ENDMODULE',					// 29
+			'    jp m_5.in_x'					// 30
+		].join('\n')});
+		assert.deepEqual(reported(p), []);
+		assert.equal(refKey(p, 'main.asm', 5, '.row_x'), 'L:main.row_5');
+		assert.equal(refKey(p, 'main.asm', 6, 'main.row_x'), 'L:main.row_5');
+		assert.equal(refKey(p, 'main.asm', 9, '@glob_x'), 'L:glob_5');
+		assert.equal(refKey(p, 'main.asm', 15, 'PFX_loop'), 'L:game_loop');
+		assert.equal(refKey(p, 'main.asm', 18, 'PFX_loop'), 'L:game_loop');
+		assert.equal(refKey(p, 'main.asm', 24, 'v.f_x'), 'L:v.f_5');
+		assert.equal(refKey(p, 'main.asm', 26, 'PFX_s'), 'L:game_s');
+		assert.equal(refKey(p, 'main.asm', 30, 'm_5.in_x'), 'L:m_5.in_5');
+	});
+
+	test('a macro parameter and a define in the same name', () => {
+		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE x 5\n    MACRO m tag\ntag_x: nop\n    ENDM\n    m gb\n    jp gb_5\n    jp gb_x'});
+		assert.deepEqual(reported(p), []);
+		assert.equal(refKey(p, 'main.asm', 6, 'gb_5'), 'L:gb_5');
+	});
+
+	test('a name whose define is not known stays a reference, and is not reported', () => {
+		// The index of a DUP is a variable for sjasmplus: it is put into no name
+		const loop = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DUP 2, i\n    db i\n    EDUP\ntile_i: nop\n    jp tile_i\n    jp none_i'});
+		assert.equal(refKey(loop, 'main.asm', 5, 'tile_i'), 'L:tile_i');
+		assert.equal(loop.getReferences('L:tile_i').length, 1);
+		assert.deepEqual(reported(loop), ['6:none_i']);
+		const lua = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    LUA ALLPASS\n    sj.insert_define("x", "5")\n    ENDLUA\nlab_x: nop\n    jp lab_x\n    jp lab_5'});
+		assert.equal(refKey(lua, 'main.asm', 5, 'lab_x'), 'L:lab_x');
+		// Not a name after the substitution
+		const number = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE N 5\n    DEFINE M 6\n    ld a,N_M'});
+		assert.deepEqual(reported(number), []);
+	});
+
+	test('IF EXIST of a name with a define guards its uses', () => {
+		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    DEFINE PFX game\n    IF EXIST PFX_x\n    call PFX_x\n    ENDIF\n    call PFX_x'});
+		assert.deepEqual(reported(p), ['5:PFX_x']);
+	});
+
 	test('--syntax=s: whole words only', () => {
 		const p = makeProject({'main.asm': '    DEVICE ZXSPECTRUM48\n    OPT --syntax=s\n    DEFINE PFX game\nPFX_start: nop\n    jp game_start'});
 		assert.deepEqual(reported(p), ['4:game_start']);
