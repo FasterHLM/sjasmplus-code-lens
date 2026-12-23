@@ -172,6 +172,12 @@ interface WalkState {
 	variables: Set<string>;
 	/** Inside DUP/REPT/WHILE: a line is walked once, but it runs many times, so what it assigns is not known. */
 	loopDepth: number;
+	/** The Lua block defines a function: what it does happens where it is called. */
+	luaFunction: boolean;
+	/** A Lua function that changes the program is known by name only: any call may be the one (see processLuaLine). */
+	luaCalls: boolean;
+	/** The body of a macro that the program never uses is walked: nothing of it runs. */
+	unused?: boolean;
 	/**
 	 * Set while replaying a macro body. 'args' are the arguments of the
 	 * invocation by parameter name (only the ones that were given).
@@ -296,6 +302,10 @@ export function splitMacroArguments(line: string, operands: Token[]): string[] {
 }
 
 
+/** Words before a bracket or a string in Lua that call no function of the script: keywords and the libraries. */
+const LUA_HARMLESS = /^(and|do|else|elseif|for|function|if|in|local|not|or|repeat|return|then|until|while|assert|error|ipairs|next|pairs|print|select|tonumber|tostring|type|_c|(sj|string|table|math|io|os|bit32|utf8)\..*)$/;
+
+
 /** What a label can look like after the substitution of a macro argument. */
 const SUBSTITUTED_NAME = /^[A-Za-z_][\w.]*$/;
 
@@ -374,6 +384,10 @@ export class Project {
 	protected structs = new Map<string, StructField[]>();
 	protected macros = new Map<string, MacroInfo>();
 	protected invokedMacros = new Set<string>();
+	/** The names that the search for a constant passed because they had no value, by root and key (see analyze). */
+	protected passedNames = new Map<string, {root: number, key: string}>();
+	/** The ones of them that the program defines: labels, or constants that are defined below. */
+	protected nearerNames = new Set<string>();
 	protected seen = new Set<string>();
 	protected scopedFiles = new Set<string>();
 	/** Names of all DEFINEs of the project (see WalkState.knownDefines). */
@@ -607,7 +621,26 @@ export class Project {
 	}
 
 
+	/**
+	 * Walks the project. A condition that took a constant of an outer module is only right if the program
+	 * has no label of that name nearer to it, which may be defined below: then the project is walked again,
+	 * and the name is not known there. (Each walk adds names, so this ends; more than one is rare.)
+	 */
 	protected analyze() {
+		this.nearerNames.clear();
+		for (let walks = 0; walks < 5; walks++) {
+			this.passedNames.clear();
+			this.analyzeOnce();
+			const found = [...this.passedNames].filter(([id, name]) => this.rootKeys[name.root]?.has(name.key) && !this.nearerNames.has(id));
+			if (found.length === 0)
+				return;
+			for (const [id] of found)
+				this.nearerNames.add(id);
+		}
+	}
+
+
+	protected analyzeOnce() {
 		this.defsByKey.clear();
 		this.refsByKey.clear();
 		this.occurrences.clear();
@@ -720,6 +753,8 @@ export class Project {
 			constants: new Map(),
 			variables: new Set(),
 			loopDepth: 0,
+			luaFunction: false,
+			luaCalls: false,
 			wholeWordArgs: false,
 			wholeWordArgsStack: [],
 			softExist: [],
@@ -779,11 +814,23 @@ export class Project {
 				return text === undefined || state.opaqueDefines.has(name) ? null : text;
 			},
 			constant: name => {
+				// In a macro ".x" may be the label of the expansion
+				if (state.macro && name.startsWith('.'))
+					return null;
+				const passed: string[] = [];
 				for (const key of this.labelCandidates(name, state)) {
 					const value = state.constants.get(key);
+					if (value === undefined) {
+						// A label of the module hides the constant outside of it
+						if (this.nearerNames.has(state.root + ':' + key))
+							return null;
+						passed.push(key);
+						continue;
+					}
+					for (const other of passed)
+						this.passedNames.set(state.root + ':' + other, {root: state.root, key: other});
 					// In a loop the body may change a variable below the condition, and the next pass sees the new value
-					if (value !== undefined)
-						return state.loopDepth > 0 && state.variables.has(key) ? null : value;
+					return state.loopDepth > 0 && state.variables.has(key) ? null : value;
 				}
 				return undefined;
 			}
@@ -808,6 +855,7 @@ export class Project {
 		for (const info of this.macros.values()) {
 			if (!this.invokedMacros.has(info.def.key)) {
 				const state = this.newState(root);
+				state.unused = true;
 				state.modules = info.def.module ? [info.def.module] : [];
 				this.replayMacro(info, state);
 			}
@@ -878,8 +926,7 @@ export class Project {
 
 	/** Defines and labels created by Lua scripts: sj.insert_define("name", ...), sj.insert_label("name", ...). */
 	protected processLuaLine(entry: FileEntry, lineText: string, line: number, state: WalkState) {
-		// sj.parse_line(), sj.parse_code(), _pl() and _pc() assemble lines we do not see
-		if (/(\bsj\s*\.\s*parse_(line|code)|(^|[^\w.])_p[lc])\s*\(/.test(lineText) && !this.isInactive(state))
+		if (!this.isInactive(state) && this.luaChangesProgram(lineText, state))
 			this.unseenCode(state);
 		const regex = /\bsj\s*\.\s*insert_(define|label)\s*\(\s*(["'])([^"']+)\2/g;
 		let m: RegExpExecArray | null;
@@ -896,9 +943,40 @@ export class Project {
 					state.opaqueDefines.add(name);
 				}
 			}
-			else
+			else {
 				this.addDef(state, {key: 'L:' + name, name, kind: 'label', written: name, ...loc});
+				// It may be a variable that gets another value (sjasmplus puts it into the module)
+				if (!this.isInactive(state)) {
+					state.constants.set('L:' + name, null);
+					state.constants.set('L:' + this.withModule(state, name), null);
+				}
+			}
 		}
+	}
+
+
+	/**
+	 * True if a line of a Lua block may change the program in a way that is not seen here: it assembles
+	 * lines (sj.parse_line(), sj.parse_code(), _pl(), _pc()), inserts a define or a label whose name is
+	 * not written there, or calls a function (of this or an included script) that may do so.
+	 */
+	protected luaChangesProgram(lineText: string, state: WalkState): boolean {
+		if (/^\s*--/.test(lineText))
+			return false;
+		if (/\bfunction\b/.test(lineText))
+			state.luaFunction = true;
+		const inserts = lineText.match(/\binsert_(define|label)\b/g)?.length ?? 0;
+		const named = lineText.match(/\bsj\s*\.\s*insert_(define|label)\s*\(\s*(["'])[^"']+\2\s*[,)]/g)?.length ?? 0;
+		const unseen = inserts > named || /\bparse_(line|code)\b|(^|[^\w.])_p[lc]\b/.test(lineText);
+		if (state.luaFunction && (unseen || inserts > 0))
+			state.luaCalls = true;
+		if (unseen || !state.luaCalls)
+			return unseen;
+		for (const call of lineText.matchAll(/([A-Za-z_][\w.:]*)\s*[("'{]/g)) {
+			if (!LUA_HARMLESS.test(call[1]))
+				return true;
+		}
+		return false;
 	}
 
 
@@ -999,8 +1077,11 @@ export class Project {
 		const last = info.endLine ?? info.lastLine;
 		for (let i = info.firstLine; i <= last && i < parsed.parsed.length; i++) {
 			const pl = parsed.parsed[i];
-			if (pl.lua)
+			if (pl.lua) {
+				if (!state.unused)
+					this.processLuaLine(entry, parsed.lines[i], i, state);
 				continue;
+			}
 			if (i === info.endLine) {
 				// Only the part before ENDM belongs to the body
 				const endIndex = pl.statements.findIndex(s => s.opLower === 'endm');
@@ -1120,6 +1201,7 @@ export class Project {
 			state.constants.set(def.key, this.isCertain(state) ? (evaluateExpression(first.operands, this.evalEnv(state)) ?? null) : null);
 			if (kind === 'defl')
 				state.variables.add(def.key);
+			this.forgetMadeConstant(name, written, state);
 		}
 
 		// A label made of a macro parameter ("tag_exit"): the expansion defines the name with
@@ -1143,6 +1225,27 @@ export class Project {
 				}
 				def.kind = 'data';
 			}
+		}
+	}
+
+
+	/**
+	 * A macro gives a value to a name made of its parameters ("name = name+1", "tag_len = 5"): the value of
+	 * the name with the argument in it is not known any more.
+	 * @param name The full name as in the macro text; it ends with the written one without its prefix.
+	 */
+	protected forgetMadeConstant(name: string, written: string, state: WalkState) {
+		const params = state.macro?.params;
+		const bare = written.replace(/^[@!.]+/, '');
+		if (!params || !(params.has(bare) || (!state.wholeWordArgs && bare.split('_').some(part => params.has(part)))))
+			return;
+		const made = substituteMacroArguments(bare, state.macro!.args, state.wholeWordArgs);
+		if (made)
+			state.constants.set('L:' + name.substring(0, name.length - bare.length) + made, null);
+		else {
+			// The argument is not a plain name ("@cnt", ".cnt") or is not known: it may be any variable
+			for (const key of state.variables)
+				state.constants.set(key, null);
 		}
 	}
 
@@ -1435,6 +1538,15 @@ export class Project {
 				return;
 			}
 			case 'lua':
+				state.luaFunction = false;
+				return;
+			case 'includelua':
+				// Its functions and what it does by itself are not seen
+				if (!this.isInactive(state)) {
+					state.luaCalls = true;
+					this.unseenCode(state);
+				}
+				break;
 			case 'endlua':
 			case 'macro':
 			case 'endm':
