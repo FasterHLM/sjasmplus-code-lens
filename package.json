@@ -35,7 +35,10 @@
     ],
     "preview": true,
     "activationEvents": [
-        "workspaceContains:**/*.{asm,a80,z80,inc}",
+        "workspaceContains:**/*.[aA][sS][mM]",
+        "workspaceContains:**/*.[aA]80",
+        "workspaceContains:**/*.[zZ]80",
+        "workspaceContains:**/*.[iI][nN][cC]",
         "onLanguage:asm-collection",
         "onLanguage:z80-macroasm",
         "onLanguage:z80-asm",
